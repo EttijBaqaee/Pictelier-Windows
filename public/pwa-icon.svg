@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="512" height="512">
+  <title>Pictelier</title>
+  <defs>
+    <linearGradient id="tile" x1="4" y1="2" x2="59" y2="64" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#204965"/><stop offset=".55" stop-color="#142e45"/><stop offset="1" stop-color="#101c30"/>
+    </linearGradient>
+    <linearGradient id="frame" x1="30" y1="23" x2="51" y2="51" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#8ce7de"/><stop offset="1" stop-color="#47bcba"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#tile)"/>
+  <rect x=".5" y=".5" width="63" height="63" rx="13.5" fill="none" stroke="#fff" stroke-opacity=".10"/>
+  <path d="M51 23.5v20.25A7.25 7.25 0 0 1 43.75 51H31" fill="none" stroke="url(#frame)" stroke-width="3.25" stroke-linecap="round"/>
+  <path fill="#f5f8f7" fill-rule="evenodd" d="M16 14h16.5C42.8 14 48 19.5 48 28.5S42.6 43 32.5 43H24v8h-8V14Zm8 7.5v14h8.5c5.55 0 7.75-2.55 7.75-7s-2.2-7-7.75-7H24Z"/>
+  <path d="M24 35.5v-3.75l5.2-4.7 5.2 4.7 3.25-2.9 2.1 2.2c-.7 2.95-3.05 4.45-7.25 4.45H24Z" fill="#6bd4cd"/>
+  <circle cx="35.6" cy="25.4" r="2" fill="#f5c572"/>
+</svg>

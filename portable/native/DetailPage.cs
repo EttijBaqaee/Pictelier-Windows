@@ -1,0 +1,373 @@
+namespace Pictelier;
+
+internal sealed partial class DetailPage : UserControl
+{
+    private readonly Studio app;
+    private readonly string id, route;
+    private readonly DispatcherTimer poll = new() { Interval = TimeSpan.FromSeconds(2) };
+    private readonly Grid layout = new() { ColumnSpacing = 16, RowSpacing = 14 };
+    private readonly Border preview = Ui.Card(Ui.Text("正在读取作品…", 14, false, true));
+    private readonly StackPanel data = Ui.Stack();
+    private readonly StackPanel timeline = Ui.Stack();
+    private readonly StackPanel assetInfo = Ui.Stack();
+    private readonly StackPanel notices = Ui.Stack();
+    private readonly ViewerWrap actions = new();
+    private readonly TextBlock status = Ui.Text("正在加载…", 14, true);
+    private readonly TextBlock subtitle = Ui.Text("", 13, false, true);
+    private readonly TextBlock feedback = Ui.Text("", 13);
+    private readonly ProgressBar progress = new() { Height = 5, IsIndeterminate = true };
+    private readonly Expander history;
+    private readonly Button refresh;
+    private CancellationTokenSource? life, get;
+    private JsonObject? current;
+    private string mediaKey = "", selectedId = "", actionKey = "";
+    private int lastEvent = -1;
+    private bool busy, wide;
+
+    public DetailPage(Studio app, string id)
+    {
+        this.app = app;
+        HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        VerticalContentAlignment = VerticalAlignment.Stretch;
+        this.id = id;
+        route = ViewerMedia.TaskRoute(id);
+        preview.VerticalAlignment = VerticalAlignment.Top;
+        data.VerticalAlignment = VerticalAlignment.Top;
+        feedback.Visibility = Visibility.Collapsed;
+        refresh = ViewerUi.Icon("刷新任务", "\uE72C", Reload);
+        history = new Expander { Header = "任务事件", Content = timeline, HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch, IsExpanded = false };
+        var header = ViewerUi.Columns((Ui.Text("作品详情", 24, true), true), (status, false), (refresh, false));
+        var left = Ui.Stack(preview, assetInfo);
+        layout.Children.Add(left);
+        layout.Children.Add(data);
+        ArrangePanels(false);
+        layout.SizeChanged += (_, e) => { if (wide != (e.NewSize.Width >= 920)) ArrangePanels(!wide); };
+        var body = Ui.Stack(header, subtitle, progress, feedback, notices, actions, layout, history);
+        body.MaxWidth = 1460;
+        body.Margin = new Thickness(22, 18, 22, 36);
+        Content = new ScrollViewer { Content = body, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            HorizontalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        poll.Tick += (_, _) => { poll.Stop(); Reload(); };
+        Loaded += (_, _) => { if (life == null) { life = new(); Reload(); } };
+        Unloaded += (_, _) => { poll.Stop(); life?.Cancel(); life?.Dispose(); life = get = null; };
+    }
+
+    private void ArrangePanels(bool horizontal)
+    {
+        wide = horizontal;
+        layout.RowDefinitions.Clear(); layout.ColumnDefinitions.Clear();
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.45, GridUnitType.Star) });
+        if (horizontal) layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        else layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Grid.SetColumn(data, horizontal ? 1 : 0);
+        Grid.SetRow(data, horizontal ? 0 : 1);
+    }
+
+    private void Reload()
+    {
+        if (life == null || busy) return;
+        poll.Stop();
+        get?.Cancel();
+        get = CancellationTokenSource.CreateLinkedTokenSource(life.Token);
+        var request = get;
+        _ = app.Observe(() => ReadAsync(request));
+    }
+
+    private async Task ReadAsync(CancellationTokenSource request)
+    {
+        var ct = request.Token;
+        bool repeat = false;
+        try
+        {
+            var result = await app.Api.GetAsync(route, ct);
+            if (ct.IsCancellationRequested || get != request) return;
+            var task = result.Obj("task");
+            if (task.Str("id") != id) throw new InvalidDataException("未收到对应的任务记录。");
+            repeat = task.Str("status") == "running";
+            feedback.Visibility = Visibility.Collapsed;
+            Render(task, result.Arr("events"));
+            poll.Interval = TimeSpan.FromSeconds(2);
+        }
+        catch (Exception ex)
+        {
+            if (ct.IsCancellationRequested || get != request) return;
+            feedback.Text = "读取任务失败：" + ex.Message;
+            feedback.Visibility = Visibility.Visible;
+            progress.IsIndeterminate = false;
+            progress.Visibility = Visibility.Collapsed;
+            if (ex is ApiError { Status: 401 or 403 or 404 })
+            {
+                current = null; actionKey = mediaKey = ""; lastEvent = -1;
+                actions.Children.Clear(); notices.Children.Clear(); assetInfo.Children.Clear(); data.Children.Clear(); timeline.Children.Clear();
+                history.Visibility = Visibility.Collapsed; subtitle.Text = "";
+            }
+            if (current == null) { status.Text = "无法读取"; preview.Child = Ui.Button("重新加载", Reload); }
+            else if (current.Str("status") == "running") { repeat = true; poll.Interval = TimeSpan.FromSeconds(8); }
+        }
+        finally
+        {
+            if (get == request)
+            {
+                get = null;
+                if (repeat && life != null && !busy) poll.Start();
+            }
+            request.Dispose();
+        }
+    }
+
+    private void Render(JsonObject task, JsonArray events)
+    {
+        bool running = task.Str("status") == "running";
+        bool rebuild = current == null || current.Str("status") != task.Str("status") || current.Str("updatedAt") != task.Str("updatedAt");
+        current = task;
+        status.Text = ViewerMedia.Status(task);
+        if (status.Text.Length > 24) status.Text = status.Text[..24] + "…";
+        subtitle.Text = ViewerUi.Join(task.Str("taskType") == "video" ? "视频生成" : "图片生成",
+            ViewerMedia.Time(task["createdAt"]), ViewerMedia.Elapsed(task), task.Str("providerProfileName"));
+        progress.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
+        progress.IsIndeterminate = running && task.Num("progressPercent") <= 0;
+        progress.Value = Math.Clamp(task.Num("progressPercent"), 0, 100);
+        var files = ViewerMedia.Assets(task);
+        var key = string.Join('|', files.Select(f => f.Id + ":" + f.Route));
+        if (files.Count == 0)
+        {
+            var message = running ? "生成完成后，作品会自动出现在这里。" : "本条记录没有可预览的媒体。";
+            var blank = Ui.Stack(new FontIcon { Glyph = running ? "\uE823" : "\uEB9F", FontSize = 38, Foreground = ViewerUi.Tint(200) },
+                Ui.Text(message, 14, false, true));
+            blank.Margin = new Thickness(8, 50, 8, 50);
+            blank.HorizontalAlignment = HorizontalAlignment.Center;
+            preview.Child = blank;
+            assetInfo.Children.Clear();
+            mediaKey = "";
+        }
+        else if (key != mediaKey)
+        {
+            mediaKey = key;
+            if (files.All(a => a.Id != selectedId)) selectedId = files[0].Id;
+            preview.Child = new Viewer(app, task, selectedId, false, file => { selectedId = file.Id; ShowAssetInfo(file); });
+        }
+        else if (rebuild && files.FirstOrDefault(a => a.Id == selectedId) is { } file) ShowAssetInfo(file);
+        string flags = string.Join("|", task.Str("status"), task.Flag("isFavorite"), task.Flag("isArchived"), files.Count(a => a.Output));
+        if (actionKey != flags) { actionKey = flags; BuildActions(task, files.Count(a => a.Output)); }
+        if (rebuild) { ShowNotices(task); ShowData(task); }
+        ShowEvents(events);
+    }
+
+    private void BuildActions(JsonObject task, int count)
+    {
+        actions.Children.Clear();
+        bool favorite = task.Flag("isFavorite"), archived = task.Flag("isArchived");
+        bool retry = task.Str("status") == "error" || app.Prefs.Flag("alwaysShowRetryButton");
+        void Add(string title, Func<CancellationToken, Task> execute, string? glyph = null) =>
+            actions.Children.Add(Ui.Async(title, app, () => MutateAsync(execute), false, glyph));
+        if (retry) actions.Children.Add(Ui.Button("重试（回填后确认）", () => Reuse(0), true, "\uE72C"));
+        actions.Children.Add(Ui.Button("复用配置", () => Reuse(0), !retry, "\uE7A7"));
+        Add(favorite ? "取消收藏" : "收藏", ct => FlagAsync("isFavorite", !favorite, ct), favorite ? "\uE735" : "\uE734");
+        Add(archived ? "取消归档" : "归档", ct => FlagAsync("isArchived", !archived, ct), "\uE7B8");
+        if (count > 1) Add("下载全部", ct => ViewerMedia.ExportAsync(app, [task], ct, message =>
+        {
+            feedback.Text = message;
+            feedback.Visibility = Visibility.Visible;
+        }), "\uE896");
+        Add("删除记录…", DeleteAsync, "\uE74D");
+    }
+
+    private async Task MutateAsync(Func<CancellationToken, Task> action)
+    {
+        if (busy || life == null) return;
+        busy = true;
+        var ct = life.Token;
+        actions.IsHitTestVisible = notices.IsHitTestVisible = refresh.IsEnabled = false;
+        poll.Stop(); get?.Cancel();
+        try { await action(ct); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        finally
+        {
+            busy = false;
+            actions.IsHitTestVisible = notices.IsHitTestVisible = refresh.IsEnabled = true;
+            if (!ct.IsCancellationRequested) Reload();
+        }
+    }
+
+    private async Task FlagAsync(string name, bool value, CancellationToken ct)
+    {
+        await app.Api.PatchAsync(route, new JsonObject { [name] = value }, ct);
+        if (ct.IsCancellationRequested) return;
+        string action = name == "isArchived" ? "归档" : "收藏";
+        app.Notify((value ? "已" : "已取消") + action);
+    }
+
+    private async Task DeleteAsync(CancellationToken ct)
+    {
+        if (current == null || !await ViewerMedia.ConfirmDeleteAsync(app, [current])) return;
+        ct.ThrowIfCancellationRequested();
+        await app.Api.DeleteAsync(route, ct);
+        if (ct.IsCancellationRequested) return;
+        app.Notify("记录已删除");
+        app.Navigate("home");
+    }
+
+    private void Reuse(int count)
+    {
+        if (current == null) return;
+        var draft = current.DeepClone().AsObject();
+        if (count > 0) draft.Obj("params")["n"] = count;
+        app.Reuse(draft);
+    }
+
+    private async Task RecoverKieAsync(CancellationToken ct)
+    {
+        if (!app.IsAdmin || !await app.ConfirmAsync("恢复 Kie 结果", "尝试从原上游任务找回生成结果，并更新本条记录，不会新建生成任务。", "尝试恢复")) return;
+        ct.ThrowIfCancellationRequested();
+        var result = await app.Api.PostAsync("/api/tasks/recover-kie-failed", new { taskIds = new[] { id } }, ct);
+        if (ct.IsCancellationRequested) return;
+        var item = result.Arr("items").FirstOrDefault();
+        app.Notify(result.Num("recovered") > 0 ? "已恢复生成结果。" : item.Str("message", "没有可恢复的上游结果。"), result.Num("failed") > 0);
+    }
+
+    private void ShowNotices(JsonObject task)
+    {
+        notices.Children.Clear();
+        if (task["settlement"] is JsonObject s)
+        {
+            int count = s.Num("requested") - s.Num("saved") - s.Num("pending");
+            var text = $"请求 {s.Num("requested")} 张，已保存 {s.Num("saved")} 张，已返还 {s.Num("refund")} 次。";
+            if (s.Num("pending") > 0) text += $"有 {s.Num("pending")} 次上游结果待核对，补生成前请先确认计费。";
+            var content = Ui.Stack(Ui.Text(text));
+            if (count > 0) content.Children.Add(Ui.Button($"只补缺少的 {count} 张（回填后确认）", () => Reuse(count)));
+            notices.Children.Add(Ui.Card(content));
+        }
+        var error = task.Str("error");
+        if (task.Str("status") == "error" || error.Length > 0)
+        {
+            var actions = new ViewerWrap();
+            if (error.Length > 0) actions.Children.Add(Ui.Button("复制完整报错", () => app.Copy(error)));
+            if (app.IsAdmin && task.Str("providerProfileApiMode") == "kie" && task.Str("serverStatus") == "failed")
+                actions.Children.Add(Ui.Async("恢复 Kie 结果", app, () => MutateAsync(RecoverKieAsync)));
+            var message = Selectable(error.Length > 0 ? error : ViewerMedia.Status(task));
+            message.Foreground = ViewerUi.Tint(255, 219, 91, 81);
+            notices.Children.Add(Ui.Card(Ui.Stack(message, actions)));
+        }
+        notices.Visibility = notices.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private static TextBlock Selectable(string text)
+    {
+        var block = Ui.Text(text);
+        block.IsTextSelectionEnabled = true;
+        return block;
+    }
+
+    private static void Field(StackPanel panel, string key, string value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return;
+        var label = Ui.Text(key, 13, false, true);
+        label.Width = 104;
+        label.VerticalAlignment = VerticalAlignment.Top;
+        panel.Children.Add(ViewerUi.Columns((label, false), (Selectable(value), true)));
+    }
+
+    private static void Parameters(StackPanel panel, JsonObject p)
+    {
+        string Display(string raw) => raw switch
+        {
+            "auto" => "自动", "low" => "低", "medium" => "中", "high" => "高", "xhigh" => "极高", "max" => "最高",
+            "standard" => "标准", "fast" => "快速", "none" => "无", "minimal" => "最低", "markup" => "标注", _ => raw
+        };
+        void Param(string key, string label, string unit = "")
+        {
+            string text = Display(p.Str(key));
+            if (text.Length > 0) Field(panel, label, text + unit);
+        }
+        Param("size", "尺寸"); Param("size_tier", "分辨率档位"); Param("aspect_ratio", "画面比例");
+        Param("resolution", "分辨率"); Param("duration", "时长", " 秒"); Param("quality", "质量");
+        Field(panel, "输出格式", p.Str("output_format").ToUpperInvariant());
+        Param("output_compression", "压缩率", "%"); Param("moderation", "审核"); Param("n", "数量", " 张");
+        Param("complexity", "规划程度"); Param("frame_count", "帧数"); Param("frame_duration_ms", "每帧时长", " 毫秒");
+        Param("annotation_mode", "标注方式"); Field(panel, "方舟模式", Display(p.Obj("ark").Str("quality")));
+        Field(panel, "矢量模型", p.Obj("svg").Str("model")); Field(panel, "推理强度", Display(p.Obj("svg").Obj("reasoning").Str("effort")));
+    }
+
+    private void ShowData(JsonObject task)
+    {
+        data.Children.Clear();
+        string prompt = task.Str("prompt");
+        var title = ViewerUi.Columns((Ui.Text("提示词", 16, true), true), (Ui.Button("复制提示词", () => app.Copy(prompt)), false));
+        data.Children.Add(Ui.Card(Ui.Stack(title, Selectable(prompt.Length == 0 ? "（无提示词）" : prompt))));
+        var fields = Ui.Stack(Ui.Text("生成参数", 16, true)); fields.Spacing = 8;
+        Parameters(fields, task.Obj("params"));
+        int count = task.Arr("outputImages").Count + task.Arr("outputVideos").Count;
+        if (count > 0) Field(fields, "实际产出", count + (task.Str("taskType") == "video" ? " 个视频" : " 张图片"));
+        Field(fields, "API 配置", task.Str("providerProfileName"));
+        if (app.IsAdmin)
+        {
+            Field(fields, "模型", task.Str("providerProfileModel"));
+            Field(fields, "接口模式", task.Str("providerProfileApiMode"));
+        }
+        data.Children.Add(Ui.Card(fields));
+        var detail = Ui.Stack(ViewerUi.Columns((Ui.Text("任务信息", 16, true), true), (Ui.Button("复制任务号", () => app.Copy(id)), false)));
+        detail.Spacing = 8;
+        Field(detail, "任务号", id);
+        Field(detail, "创建时间", ViewerMedia.Time(task["createdAt"]));
+        Field(detail, "完成时间", ViewerMedia.Time(task["finishedAt"]));
+        Field(detail, "来源", task.Str("ownerLabel"));
+        if (task["ownerUsageCode"] is JsonObject owner)
+        {
+            var code = owner.Str("code");
+            if (code.Length > 0) detail.Children.Add(Ui.Button("复制使用码", () => app.Copy(code,true)));
+            Field(detail, "使用码别名", owner.Str("name"));
+            string type = task.Str("taskType") == "video" ? "Video" : "Image";
+            Field(detail, "本节点已用", owner.Str($"currentProviderUsed{type}Credits"));
+            Field(detail, "本节点剩余", owner.Str($"currentProviderRemaining{type}Credits", "不限"));
+            Field(detail, "任务总数", owner.Str("taskCount"));
+        }
+        data.Children.Add(Ui.Card(detail));
+    }
+
+    private void ShowAssetInfo(ViewerAsset file)
+    {
+        assetInfo.Children.Clear();
+        if (current == null) return;
+        var fields = Ui.Stack(Ui.Text(file.Label + " · 文件信息", 16, true)); fields.Spacing = 8;
+        Field(fields, "文件大小", ViewerMedia.FormatBytes(file.Bytes));
+        Field(fields, "像素尺寸", file.Size);
+        if (file.Video)
+        {
+            var seconds = current.Obj("videoMetadataById").Obj(file.Id).Str("duration");
+            if (seconds.Length > 0) Field(fields, "实际时长", seconds + " 秒");
+        }
+        if (file.Output && !file.Video)
+        {
+            Field(fields, "图片返回时间", ViewerMedia.Time(current.Obj("outputImageReturnedAtById")[file.Id]));
+            Field(fields, "上游完成时间", ViewerMedia.Time(current.Obj("outputImageUpstreamCompletedAtById")[file.Id]));
+            var detail = current.Obj("actualParamsByImage")[file.Id] as JsonObject ?? current.Obj("actualParams");
+            if (detail.Count > 0) { fields.Children.Add(Ui.Text("实际参数", 14, true)); Parameters(fields, detail); }
+            var revised = current.Obj("revisedPromptByImage").Str(file.Id);
+            if (revised.Length > 0 && revised.Trim() != current.Str("prompt").Trim()) Field(fields, "修订提示词", revised);
+        }
+        if (fields.Children.Count > 1) assetInfo.Children.Add(Ui.Card(fields));
+    }
+
+    private void ShowEvents(JsonArray events)
+    {
+        history.Visibility = Visibility.Visible;
+        int latest = events.LastOrDefault().Num("id");
+        if (lastEvent == latest) return;
+        lastEvent = latest;
+        timeline.Children.Clear();
+        history.Header = $"任务事件  ·  {events.Count} 条";
+        if (events.Count == 0) timeline.Children.Add(Ui.Text("暂无任务事件。", 13, false, true));
+        foreach (var ev in events.OfType<JsonObject>().Reverse())
+        {
+            var at = DateTimeOffset.TryParse(ev.Str("createdAt"), out var when) ? when.ToLocalTime().ToString("MM-dd HH:mm:ss") : "";
+            var phase = ViewerMedia.Step(ev.Str("step", ev.Str("status")));
+            var line = ViewerUi.Join(at, phase, $"{ev.Num("percent")}%");
+            var item = Ui.Stack(Ui.Text(line, 13, true)); item.Spacing = 4;
+            var message = ev.Str("message");
+            if (message.Length > 0 && (app.IsAdmin || ev.Str("status") != "failed")) item.Children.Add(Selectable(message));
+            timeline.Children.Add(item);
+        }
+    }
+}

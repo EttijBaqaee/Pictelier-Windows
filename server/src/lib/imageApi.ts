@@ -1,0 +1,1188 @@
+import { geminiImageConfig } from './geminiImageSize.js'
+import { callMuseImages } from './museApi.js'
+import { isVideoApi } from './providerModes.js'
+import { buildGeminiUrl, parseGeminiImages } from './geminiImageProtocol.js'
+import { outgoingReferenceMime, alignReferenceMask, assertReferenceModeSupported, readOutgoingReference, withOutgoingReferenceRequest } from './outgoingReferenceImages.js'
+import { imageExtensionError, imageExtensionFields, resolveImageCapabilities, type ImageRequestParams } from './imageCapabilities.js'
+import { prepareImageOutput } from './imageOutput.js'
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import crypto from 'node:crypto'
+import sharp from 'sharp'
+import type { AppDatabase, ProviderProfileRecord } from './db.js'
+import { executeWaveSpeedImageTask } from './wavespeedApi.js'
+import { executeKieImageTask } from './kieApi.js'
+import { fetchWithProviderProxy } from './upstreamFetch.js'
+import { resolveAdminGatedResolution } from './specialProviderQuality.js'
+import { isImagesOnlyModel, parseProviderImageJsonResponse, type GeneratedImageResult } from './providerImageExtract.js'
+import { resolveEffectiveMaxReferenceImages } from './maxReferenceImages.js'
+import { blankReferenceUrl, getBlankReferencePng, shouldAddBlankReference } from './grokBlankReference.js'
+import { buildArkImageRequest, buildArkImagesUrl } from './arkImageProtocol.js'
+
+const MIME_MAP: Record<string, string> = {
+  png: 'image/png',
+  jpeg: 'image/jpeg',
+  jpg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  svg: 'image/svg+xml',
+}
+
+const PROMPT_REWRITE_GUARD_PREFIX = 'Use the following text as the complete prompt. Do not rewrite it:'
+
+export interface TaskImageInput {
+  filePath: string
+  mimeType: string
+}
+
+export interface TaskExecutionPayload {
+  prompt: string
+  params: ImageRequestParams
+  provider: ProviderProfileRecord
+  inputImages: TaskImageInput[]
+  maskImage?: TaskImageInput | null
+}
+
+export type { GeneratedImageResult } from './providerImageExtract.js'
+
+export interface ExecuteImageTaskOptions {
+  safetyIdentifier?: string
+  publicReferenceImageUrl?: (image: TaskImageInput, matchReferenceUrl?: string) => string | Promise<string>
+  publicBlankReferenceUrl?: () => string
+
+  /** 上游异步任务 ID（如 Kie taskId / WaveSpeed prediction id） */
+  onUpstreamRequestId?: (requestId: string) => void
+  /** 上游元数据（taskId / 结果 URL），用于失败后兼容恢复 */
+  onUpstreamMeta?: (meta: { requestId?: string; resultUrls?: string[]; upstreamCompletedAt?: number }) => void
+}
+
+function normalizeBase64Image(value: string) {
+  const match = value.match(/^data:([^;]+);base64,(.+)$/)
+  if (match) {
+    return {
+      mimeType: match[1] || 'image/png',
+      buffer: Buffer.from(match[2] || '', 'base64'),
+    }
+  }
+
+  return {
+    mimeType: 'image/png',
+    buffer: Buffer.from(value, 'base64'),
+  }
+}
+
+function buildHeaders(apiKey: string) {
+  return {
+    Authorization: `Bearer ${apiKey}`,
+    'Cache-Control': 'no-store, no-cache, max-age=0',
+    Pragma: 'no-cache',
+  }
+}
+
+async function readErrorMessage(response: Response) {
+  const statusPrefix = `HTTP ${response.status}`
+
+  const collectParts = (value: unknown, parts: string[], seen = new Set<unknown>()) => {
+    if (value == null || seen.has(value)) return
+    if (typeof value === 'string') {
+      const text = value.trim()
+      if (text) parts.push(text)
+      return
+    }
+    if (typeof value === 'number' || typeof value === 'boolean') {
+      parts.push(String(value))
+      return
+    }
+    if (Array.isArray(value)) {
+      seen.add(value)
+      for (const item of value) collectParts(item, parts, seen)
+      return
+    }
+    if (typeof value === 'object') {
+      seen.add(value)
+      const record = value as Record<string, unknown>
+      const preferredKeys = ['message', 'detail', 'details', 'error', 'errors', 'title', 'code', 'type', 'param']
+      for (const key of preferredKeys) {
+        if (key in record) collectParts(record[key], parts, seen)
+      }
+      for (const [key, item] of Object.entries(record)) {
+        if (preferredKeys.includes(key)) continue
+        if (typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean') {
+          const text = String(item).trim()
+          if (text) parts.push(`${key}: ${text}`)
+        }
+      }
+    }
+  }
+
+  try {
+    const payload = await response.json() as Record<string, unknown>
+    const parts: string[] = []
+    collectParts(payload, parts)
+    const uniqueParts = Array.from(new Set(parts.map((item) => item.trim()).filter(Boolean)))
+    if (uniqueParts.length > 0) {
+      return `${statusPrefix} - ${uniqueParts.join(' | ')}`
+    }
+  } catch {
+    try {
+      const text = (await response.text()).trim()
+      if (text) {
+        return `${statusPrefix} - ${text}`
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  if (response.status === 524) {
+    return `${statusPrefix} - Cloudflare 源站超时（通常约 120 秒未返回完整响应）。请稍后重试；若频繁出现，需上游/线路优化`
+  }
+  return statusPrefix
+}
+
+function createResponsesInput(prompt: string, inputImageDataUrls: string[]) {
+  const text = addPromptRewriteGuard(prompt)
+  if (!inputImageDataUrls.length) return text
+
+  return [
+    {
+      role: 'user',
+      content: [
+        { type: 'input_text', text },
+        ...inputImageDataUrls.map((dataUrl) => ({
+          type: 'input_image',
+          image_url: dataUrl,
+        })),
+      ],
+    },
+  ]
+}
+
+function createResponsesImageTool(payload: TaskExecutionPayload): Record<string, unknown> {
+  // 反代实测：最小工具 {type:image_generation} 最稳。
+  // size=auto / action=edit / 多余字段在部分网关会导致无图或错误 message=null。
+  const tool: Record<string, unknown> = {
+    type: 'image_generation',
+  }
+
+  // 仅官方/Codex CLI 且 size 合法时再附带扩展字段
+  if (payload.provider.codexCli) {
+    const size = String(payload.params.size || '').trim()
+    if (size && size.toLowerCase() !== 'auto') {
+      tool.size = size
+    }
+    if (payload.params.output_format) {
+      tool.output_format = payload.params.output_format
+    }
+    if (['jpeg', 'webp'].includes(payload.params.output_format) && payload.params.output_compression != null) {
+      tool.output_compression = payload.params.output_compression
+    }
+  }
+
+  return tool
+}
+
+async function fileToDataUrl(filePath: string, mimeType: string, mode?: ProviderProfileRecord['referenceImageMode']) {
+  const result = await readOutgoingReference({ filePath, mimeType }, mode)
+  return `data:${result.mimeType};base64,${result.buffer.toString('base64')}`
+}
+
+async function fetchRemoteImage(url: string) {
+  const response = await fetch(url, { cache: 'no-store' })
+  if (!response.ok) {
+    throw new Error(`图片下载失败：HTTP ${response.status}`)
+  }
+
+  const arrayBuffer = await response.arrayBuffer()
+  return {
+    buffer: Buffer.from(arrayBuffer),
+    mimeType: response.headers.get('content-type') || 'image/png',
+  }
+}
+
+function isVeniceProvider(payload: TaskExecutionPayload) {
+  return /venice/i.test(payload.provider.baseUrl) || /venice/i.test(payload.provider.name)
+}
+
+function shouldUseVeniceCompat(payload: TaskExecutionPayload) {
+  return payload.provider.apiMode === 'venice_images' || payload.provider.grokApiCompat || isVeniceProvider(payload)
+}
+
+function pickVeniceModel(
+  payload: TaskExecutionPayload,
+  kind: 'generate' | 'edit' | 'multi-edit',
+) {
+  const options = payload.provider.modelOptions ?? []
+  const generateModel = options[1] || payload.provider.model
+  const editModel = options[2] || payload.provider.model
+  const multiEditModel = options[3] || editModel || payload.provider.model
+
+  if (kind === 'generate') return generateModel || payload.provider.model
+  if (kind === 'multi-edit') return multiEditModel || editModel || payload.provider.model
+  return editModel || payload.provider.model
+}
+
+function assertVeniceCapability(
+  provider: ProviderProfileRecord,
+  kind: 'generate' | 'edit' | 'multi-edit',
+) {
+  if (kind === 'generate' && provider.veniceGenerateEnabled === 0) {
+    throw new Error('当前 Venice 配置已禁用文生图')
+  }
+  if (kind === 'edit' && provider.veniceEditEnabled === 0) {
+    throw new Error('当前 Venice 配置已禁用单图编辑')
+  }
+  if (kind === 'multi-edit' && provider.veniceMultiEditEnabled === 0) {
+    throw new Error('当前 Venice 配置已禁用多图编辑')
+  }
+}
+
+function getVeniceResolution(
+  payload: TaskExecutionPayload,
+  kind: 'generate' | 'edit' | 'multi-edit',
+  fallback?: GrokResolution,
+) {
+  if (payload.provider.veniceSkipResolution) return undefined
+  if (!fallback) return undefined
+  return fallback === '2k' ? '2K' : '1K'
+}
+
+async function extractBinaryImageResult(response: Response, outputFormatHint?: string) {
+  const arrayBuffer = await response.arrayBuffer()
+  const buffer = Buffer.from(arrayBuffer)
+  if (!buffer.length) {
+    throw new Error('接口未返回图片数据')
+  }
+
+  const contentType = response.headers.get('content-type')?.trim().toLowerCase()
+  const normalizedHint = outputFormatHint?.trim().toLowerCase()
+  const mimeType = contentType && contentType.startsWith('image/')
+    ? contentType
+    : normalizedHint === 'jpeg' || normalizedHint === 'jpg'
+      ? 'image/jpeg'
+      : normalizedHint === 'webp'
+        ? 'image/webp'
+        : 'image/png'
+
+  return [{
+    buffer,
+    mimeType,
+  }] satisfies GeneratedImageResult[]
+}
+
+function buildApiUrl(baseUrl: string, pathName: string) {
+  const base = baseUrl.trim().replace(/\/+$/, '')
+  const normalizedBaseUrl = base.endsWith('/v1') ? base : `${base}/v1`
+  return `${normalizedBaseUrl}/${pathName.replace(/^\/+/, '')}`
+}
+
+function addPromptRewriteGuard(prompt: string) {
+  return `${PROMPT_REWRITE_GUARD_PREFIX}\n${prompt}`
+}
+
+function buildPrompt(prompt: string, codexCli: boolean) {
+  return codexCli
+    ? addPromptRewriteGuard(prompt)
+    : prompt
+}
+
+const GROK_ASPECT_RATIOS = [
+  '1:1',
+  '3:4',
+  '4:3',
+  '9:16',
+  '16:9',
+  '2:3',
+  '3:2',
+  '9:19.5',
+  '19.5:9',
+  '9:20',
+  '20:9',
+  '1:2',
+  '2:1',
+] as const
+
+type GrokAspectRatio = (typeof GROK_ASPECT_RATIOS)[number] | 'auto'
+type GrokResolution = '1k' | '2k'
+
+function parseImageSize(size: string) {
+  const match = size.trim().match(/^(\d+)\s*[xX×]\s*(\d+)$/)
+  if (!match) return null
+  const width = Number(match[1])
+  const height = Number(match[2])
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return null
+  }
+  return { width, height }
+}
+
+function parseAspectRatioValue(value: GrokAspectRatio) {
+  if (value === 'auto') return null
+  const [width, height] = value.split(':').map(Number)
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return null
+  }
+  return { width, height }
+}
+
+function buildGrokResolutionSize(aspectRatio: GrokAspectRatio, resolution: GrokResolution) {
+  const parsed = parseAspectRatioValue(aspectRatio)
+  if (!parsed) return null
+  const { width: ratioWidth, height: ratioHeight } = parsed
+
+  if (ratioWidth === ratioHeight) {
+    const side = resolution === '1k' ? 1024 : 2048
+    return { width: side, height: side }
+  }
+
+  if (resolution === '1k') {
+    const shortSide = 1024
+    return ratioWidth > ratioHeight
+      ? {
+          width: Math.round(shortSide * ratioWidth / ratioHeight),
+          height: shortSide,
+        }
+      : {
+          width: shortSide,
+          height: Math.round(shortSide * ratioHeight / ratioWidth),
+        }
+  }
+
+  const longSide = 2048
+  return ratioWidth > ratioHeight
+    ? {
+        width: longSide,
+        height: Math.round(longSide * ratioHeight / ratioWidth),
+      }
+    : {
+        width: Math.round(longSide * ratioWidth / ratioHeight),
+        height: longSide,
+      }
+}
+
+function pickGrokResolution(
+  parsedSize: { width: number; height: number },
+  aspectRatio: GrokAspectRatio,
+  xaiImage2kEnabled: boolean,
+): GrokResolution {
+  if (!xaiImage2kEnabled) return '1k'
+  const size1k = buildGrokResolutionSize(aspectRatio, '1k')
+  const size2k = buildGrokResolutionSize(aspectRatio, '2k')
+  if (!size1k || !size2k) return '1k'
+
+  const requestedLongEdge = Math.max(parsedSize.width, parsedSize.height)
+  const longEdge1k = Math.max(size1k.width, size1k.height)
+  const longEdge2k = Math.max(size2k.width, size2k.height)
+  return Math.abs(requestedLongEdge - longEdge2k) < Math.abs(requestedLongEdge - longEdge1k) ? '2k' : '1k'
+}
+
+/** Venice：分辨率只跟管理员开关 + 用户 high，不按尺寸推断 */
+function resolveVeniceGatedResolution(
+  xaiImage2kEnabled: boolean,
+  userQuality: TaskExecutionPayload['params']['quality'] | null | undefined,
+): GrokResolution {
+  return resolveAdminGatedResolution({
+    adminHighEnabled: xaiImage2kEnabled,
+    userQuality,
+  })
+}
+
+function mapSizeToGrokParams(
+  size: string,
+  xaiImage2kEnabled: boolean,
+  options?: {
+    autoAspectFromReference?: boolean
+    referenceSize?: { width: number; height: number } | null
+    /** Venice 专用：分辨率按管理员开关 + 用户 high 映射 */
+    veniceQualityGate?: boolean
+    userQuality?: TaskExecutionPayload['params']['quality']
+  },
+): { aspectRatio: GrokAspectRatio; resolution?: GrokResolution } {
+  const parsed = parseImageSize(size)
+  const useReference = options?.autoAspectFromReference !== false
+  const dimensions = parsed
+    ?? (useReference ? (options?.referenceSize ?? null) : null)
+
+  if (!dimensions) {
+    // 无明确尺寸、且未从参考图取比例时，保留 auto
+    return {
+      aspectRatio: 'auto',
+      resolution: options?.veniceQualityGate
+        ? resolveVeniceGatedResolution(xaiImage2kEnabled, options.userQuality)
+        : '1k',
+    }
+  }
+
+  const actualRatio = dimensions.width / dimensions.height
+  const aspectRatio = GROK_ASPECT_RATIOS
+    .map((item) => {
+      const ratio = parseAspectRatioValue(item)
+      const numericRatio = ratio ? ratio.width / ratio.height : 1
+      return {
+        value: item,
+        delta: Math.abs(actualRatio - numericRatio) / numericRatio,
+      }
+    })
+    .sort((a, b) => a.delta - b.delta)[0]?.value ?? '1:1'
+
+  return {
+    aspectRatio,
+    resolution: options?.veniceQualityGate
+      ? resolveVeniceGatedResolution(xaiImage2kEnabled, options.userQuality)
+      : pickGrokResolution(dimensions, aspectRatio, xaiImage2kEnabled),
+  }
+}
+
+async function readLocalImageSize(filePath: string): Promise<{ width: number; height: number } | null> {
+  try {
+    const metadata = await sharp(filePath, { animated: false }).metadata()
+    if (!metadata.width || !metadata.height) return null
+    return { width: metadata.width, height: metadata.height }
+  } catch {
+    return null
+  }
+}
+
+function resolveImageTimeoutSeconds(payload: TaskExecutionPayload) {
+  return Math.max(1, Number(payload.provider.timeoutSeconds) || 300)
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutSeconds: number,
+  provider?: ProviderProfileRecord,
+) {
+  return fetchWithProviderProxy(provider ?? { timeoutSeconds }, url, init, timeoutSeconds)
+}
+
+async function extractImageResults(result: Array<{ b64_json?: string; url?: string }> | undefined) {
+  // 兼容旧调用：把 data 包装后走统一解析
+  const { extractImagesFromProviderResponse } = await import('./providerImageExtract.js')
+  const images = await extractImagesFromProviderResponse({ data: result ?? [] })
+  if (!images.length) {
+    throw new Error('接口未返回可用图片数据')
+  }
+  return images.map(({ buffer, mimeType }) => ({ buffer, mimeType }))
+}
+
+async function callGeminiApi(payload: TaskExecutionPayload, apiKey: string, options: ExecuteImageTaskOptions) {
+  const { provider, params, inputImages } = payload
+  const url = buildGeminiUrl(provider.baseUrl, provider.model)
+  const imageConfig = geminiImageConfig(params)
+  return withOutgoingReferenceRequest(provider.publicReferenceEnabled ? [] : inputImages, async () => {
+    const references = await Promise.all(inputImages.map(async image => {
+      if (provider.publicReferenceEnabled) {
+        if (!options.publicReferenceImageUrl) throw new Error('公网参考图链接生成器不可用')
+        const mimeType = outgoingReferenceMime(image.mimeType, provider.referenceImageMode ?? 'original')
+        return { fileData: { mimeType, fileUri: await options.publicReferenceImageUrl(image) } }
+      }
+      const prepared = await readOutgoingReference(image, provider.referenceImageMode)
+      return { inlineData: { mimeType: prepared.mimeType, data: prepared.buffer.toString('base64') } }
+    }))
+    if (shouldAddBlankReference(provider, 'image', references.length)) {
+      references.push(provider.publicReferenceEnabled
+        ? { fileData: { mimeType: 'image/png', fileUri: await blankReferenceUrl(true, options.publicBlankReferenceUrl) } }
+        : { inlineData: { mimeType: 'image/png', data: (await getBlankReferencePng()).toString('base64') } })
+    }
+    const body = JSON.stringify({
+      contents: [{ role: 'user', parts: [{ text: payload.prompt }, ...references] }],
+      generationConfig: { responseModalities: ['TEXT', 'IMAGE'], imageConfig },
+    })
+    const runSingle = async () => {
+      const response = await fetchWithTimeout(url, {
+        method: 'POST',
+        headers: { 'x-goog-api-key': apiKey, 'Content-Type': 'application/json' },
+        redirect: 'error',
+        body,
+      }, resolveImageTimeoutSeconds(payload), provider)
+      if (!response.ok) throw new Error(await readErrorMessage(response))
+      return parseGeminiImages(response)
+    }
+    return runSingle()
+  })
+}
+
+async function callArkImagesApi(payload: TaskExecutionPayload, apiKey: string, options: ExecuteImageTaskOptions) {
+  if (payload.maskImage) throw new Error('Seedream 不支持独立遮罩或标注层，请将标记画在参考图上并在提示词中描述编辑要求')
+  return withOutgoingReferenceRequest(payload.provider.publicReferenceEnabled ? [] : payload.inputImages, async () => {
+    const references = payload.provider.publicReferenceEnabled
+      ? await Promise.all(payload.inputImages.map(image => {
+          if (!options.publicReferenceImageUrl) throw new Error('公网参考图链接生成器不可用')
+          return options.publicReferenceImageUrl(image)
+        }))
+       : await Promise.all(payload.inputImages.map(image => fileToDataUrl(image.filePath, image.mimeType, payload.provider.referenceImageMode)))
+    if (shouldAddBlankReference(payload.provider, 'image', references.length)) {
+      references.push(await blankReferenceUrl(Boolean(payload.provider.publicReferenceEnabled), options.publicBlankReferenceUrl))
+    }
+    const runSingle = async () => {
+      const response = await fetchWithTimeout(buildArkImagesUrl(payload.provider.baseUrl), {
+        method: 'POST',
+        headers: { ...buildHeaders(apiKey), 'Content-Type': 'application/json' },
+        body: JSON.stringify(buildArkImageRequest(payload.provider.model, payload.prompt, payload.params, references, Boolean(payload.provider.responseFormatB64Json))),
+      }, resolveImageTimeoutSeconds(payload), payload.provider)
+      if (!response.ok) throw new Error(await readErrorMessage(response))
+      return parseProviderImageJsonResponse(response, 'Ark Images API', resolveImageTimeoutSeconds(payload))
+    }
+    // Seedream 5.x generates one image per request; preserve the existing per-image callbacks and quota accounting.
+    return runSingle()
+  })
+}
+
+async function callImagesApi(
+  payload: TaskExecutionPayload,
+  apiKey: string,
+  options: ExecuteImageTaskOptions = {},
+): Promise<GeneratedImageResult[]> {
+  const prompt = buildPrompt(payload.prompt, Boolean(payload.provider.codexCli))
+  const referenceSize = payload.inputImages[0]?.filePath
+    ? await readLocalImageSize(payload.inputImages[0].filePath)
+    : null
+  const grokSize = mapSizeToGrokParams(
+    payload.params.size,
+    Boolean(payload.provider.xaiImage2kEnabled),
+    {
+      autoAspectFromReference: Number(payload.provider.autoAspectFromReference ?? 1) !== 0,
+      referenceSize,
+      // Venice：按管理员 2K 开关 + 用户 high 映射分辨率
+      veniceQualityGate: Boolean(shouldUseVeniceCompat(payload) && isVeniceProvider(payload)),
+      userQuality: payload.params.quality,
+    },
+  )
+
+  const runSingleEdit = () => withOutgoingReferenceRequest(payload.provider.publicReferenceEnabled ? [] : [...payload.inputImages, ...(payload.maskImage ? [payload.maskImage] : [])], async () => {
+    const addBlank = shouldAddBlankReference(payload.provider, 'image', payload.inputImages.length)
+    if (payload.provider.publicReferenceEnabled) {
+      if (payload.provider.apiMode !== 'images' || payload.provider.codexCli) {
+        throw new Error('公网参考图仅支持 Images 模式，请关闭 Codex CLI 模式')
+      }
+      if (!options.publicReferenceImageUrl) throw new Error('公网参考图链接生成器不可用')
+    }
+    if (payload.provider.publicReferenceEnabled && !payload.provider.grokApiCompat) {
+      const inputImageUrls = await Promise.all(payload.inputImages.map(image => options.publicReferenceImageUrl!(image)))
+      if (addBlank) inputImageUrls.push(await blankReferenceUrl(true, options.publicBlankReferenceUrl))
+      const maskImageUrl = payload.maskImage ? await options.publicReferenceImageUrl!(payload.maskImage, inputImageUrls[0]) : null
+      const response = await fetchWithTimeout(buildApiUrl(payload.provider.baseUrl, 'images/edits'), {
+        method: 'POST',
+        headers: { ...buildHeaders(apiKey), 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: payload.provider.model, prompt,
+          images: inputImageUrls.map(image_url => ({ image_url })),
+          ...(maskImageUrl ? { [payload.params.annotation_mode === 'markup' ? 'markup' : 'mask']: { image_url: maskImageUrl } } : {}),
+          ...imageExtensionFields(payload.params, payload.provider),
+          size: payload.params.size, quality: payload.params.quality,
+          output_format: payload.params.output_format, moderation: payload.params.moderation,
+          n: 1,
+          ...(payload.provider.responseFormatB64Json ? { response_format: 'b64_json' } : {}),
+          ...(['jpeg', 'webp'].includes(payload.params.output_format) && payload.params.output_compression != null
+            ? { output_compression: payload.params.output_compression } : {}),
+        }),
+      }, resolveImageTimeoutSeconds(payload), payload.provider)
+      if (!response.ok) throw new Error(await readErrorMessage(response))
+      return parseProviderImageJsonResponse(response, 'Images API', resolveImageTimeoutSeconds(payload))
+    }
+
+    if (!payload.provider.publicReferenceEnabled && shouldUseVeniceCompat(payload) && isVeniceProvider(payload)) {
+      if (payload.maskImage) {
+        throw new Error('Venice 兼容模式暂不支持遮罩编辑')
+      }
+
+      const inputImageDataUrls = await Promise.all(
+        payload.inputImages.map((image) => fileToDataUrl(image.filePath, image.mimeType, payload.provider.referenceImageMode)),
+      )
+
+      const usesMultipleImages = inputImageDataUrls.length > 1
+      assertVeniceCapability(payload.provider, usesMultipleImages ? 'multi-edit' : 'edit')
+      const endpoint = usesMultipleImages ? 'image/multi-edit' : 'image/edit'
+      const response = await fetchWithTimeout(
+        buildApiUrl(payload.provider.baseUrl, endpoint),
+        {
+          method: 'POST',
+          headers: {
+            ...buildHeaders(apiKey),
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            prompt,
+            ...(usesMultipleImages
+              ? { images: inputImageDataUrls.map((dataUrl) => dataUrl.replace(/^data:[^;]+;base64,/, '')) }
+              : { image: inputImageDataUrls[0]?.replace(/^data:[^;]+;base64,/, '') }),
+            modelId: pickVeniceModel(payload, usesMultipleImages ? 'multi-edit' : 'edit'),
+            output_format: payload.params.output_format,
+            ...(grokSize.aspectRatio && grokSize.aspectRatio !== 'auto' ? { aspect_ratio: grokSize.aspectRatio } : {}),
+            ...(getVeniceResolution(payload, usesMultipleImages ? 'multi-edit' : 'edit', grokSize.resolution) ? { resolution: getVeniceResolution(payload, usesMultipleImages ? 'multi-edit' : 'edit', grokSize.resolution) } : {}),
+          }),
+        },
+        resolveImageTimeoutSeconds(payload),
+        payload.provider,
+      )
+
+      if (!response.ok) {
+        throw new Error(await readErrorMessage(response))
+      }
+
+      return extractBinaryImageResult(response, payload.params.output_format)
+    }
+
+    if (payload.provider.grokApiCompat) {
+      if (payload.maskImage) {
+        throw new Error('Grok Images API 兼容模式暂不支持遮罩编辑')
+      }
+
+      const inputImageUrls = payload.provider.publicReferenceEnabled
+        ? await Promise.all(payload.inputImages.map((image) => options.publicReferenceImageUrl!(image)))
+        : await Promise.all(payload.inputImages.map((image) => fileToDataUrl(image.filePath, image.mimeType, payload.provider.referenceImageMode)))
+      if (addBlank) inputImageUrls.push(await blankReferenceUrl(Boolean(payload.provider.publicReferenceEnabled), options.publicBlankReferenceUrl))
+
+      const response = await fetchWithTimeout(
+        buildApiUrl(payload.provider.baseUrl, 'images/edits'),
+        {
+          method: 'POST',
+          headers: {
+            ...buildHeaders(apiKey),
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            model: payload.provider.model,
+            prompt,
+            ...(inputImageUrls.length > 1 && grokSize.aspectRatio ? { aspect_ratio: grokSize.aspectRatio } : {}),
+            ...(grokSize.resolution ? { resolution: grokSize.resolution } : {}),
+            ...(payload.provider.responseFormatB64Json ? { response_format: 'b64_json' } : {}),
+            ...(inputImageUrls.length <= 1
+              ? {
+                  image: {
+                    url: inputImageUrls[0],
+                    type: 'image_url',
+                  },
+                }
+              : {
+                  images: inputImageUrls.map((url) => ({
+                    url,
+                    type: 'image_url',
+                  })),
+                }),
+          }),
+        },
+        resolveImageTimeoutSeconds(payload),
+        payload.provider,
+      )
+
+      if (!response.ok) {
+        throw new Error(await readErrorMessage(response))
+      }
+
+      return parseProviderImageJsonResponse(response, 'Images API', resolveImageTimeoutSeconds(payload))
+    }
+
+    const formData = new FormData()
+    for (const [key, value] of Object.entries(imageExtensionFields(payload.params, payload.provider))) formData.append(key, typeof value === 'object' ? JSON.stringify(value) : String(value))
+    formData.append('model', payload.provider.model)
+    formData.append('prompt', prompt)
+    formData.append('size', payload.params.size)
+    formData.append('output_format', payload.params.output_format)
+    formData.append('moderation', payload.params.moderation)
+    if (payload.provider.responseFormatB64Json) {
+      formData.append('response_format', 'b64_json')
+    }
+
+    if (!payload.provider.codexCli) {
+      formData.append('quality', payload.params.quality)
+    }
+    if (['jpeg', 'webp'].includes(payload.params.output_format) && payload.params.output_compression != null) {
+      formData.append('output_compression', String(payload.params.output_compression))
+    }
+
+    let firstReference: Buffer | undefined
+    for (let index = 0; index < payload.inputImages.length; index += 1) {
+      const inputImage = payload.inputImages[index]
+      const prepared = await readOutgoingReference(inputImage, payload.provider.referenceImageMode)
+      if (index === 0 && payload.maskImage && payload.provider.referenceImageMode === 'pixel') firstReference = prepared.buffer
+      const fileName = !payload.provider.referenceImageMode || payload.provider.referenceImageMode === 'original' ? `input-${index + 1}.${inputImage.mimeType.split('/')[1] || 'png'}` : prepared.fileName
+      formData.append('image[]', new Blob([Uint8Array.from(prepared.buffer)], { type: prepared.mimeType }), fileName)
+    }
+    if (addBlank) {
+      formData.append('image[]', new Blob([Uint8Array.from(await getBlankReferencePng())], { type: 'image/png' }), 'blank.png')
+    }
+
+    if (payload.maskImage) {
+      const originalMask = await fs.readFile(payload.maskImage.filePath)
+      const maskBuffer = firstReference ? await alignReferenceMask(originalMask, firstReference) : originalMask
+      formData.append(payload.params.annotation_mode === 'markup' ? 'markup' : 'mask', new Blob([Uint8Array.from(maskBuffer)], { type: maskBuffer === originalMask ? payload.maskImage.mimeType : 'image/png' }), payload.params.annotation_mode === 'markup' ? 'markup.png' : 'mask.png')
+    }
+
+    const response = await fetchWithTimeout(
+      buildApiUrl(payload.provider.baseUrl, 'images/edits'),
+      {
+        method: 'POST',
+        headers: buildHeaders(apiKey),
+        body: formData,
+      },
+      resolveImageTimeoutSeconds(payload),
+        payload.provider,
+      )
+
+    if (!response.ok) {
+      throw new Error(await readErrorMessage(response))
+    }
+
+    return parseProviderImageJsonResponse(response, 'Images API', resolveImageTimeoutSeconds(payload))
+  })
+
+  const runSingleGeneration = async () => {
+    if (shouldUseVeniceCompat(payload) && isVeniceProvider(payload)) {
+      assertVeniceCapability(payload.provider, 'generate')
+      const response = await fetchWithTimeout(
+        buildApiUrl(payload.provider.baseUrl, 'images/generations'),
+        {
+          method: 'POST',
+          headers: {
+            ...buildHeaders(apiKey),
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            model: pickVeniceModel(payload, 'generate'),
+            prompt,
+            size: payload.params.size,
+            ...(payload.provider.responseFormatB64Json ? { response_format: 'b64_json' } : {}),
+          }),
+        },
+        resolveImageTimeoutSeconds(payload),
+        payload.provider,
+      )
+
+      if (!response.ok) {
+        throw new Error(await readErrorMessage(response))
+      }
+
+      return parseProviderImageJsonResponse(response, 'Images API', resolveImageTimeoutSeconds(payload))
+    }
+
+    if (payload.provider.grokApiCompat) {
+      const response = await fetchWithTimeout(
+        buildApiUrl(payload.provider.baseUrl, 'images/generations'),
+        {
+          method: 'POST',
+          headers: {
+            ...buildHeaders(apiKey),
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            model: payload.provider.model,
+            prompt,
+            ...(grokSize.aspectRatio ? { aspect_ratio: grokSize.aspectRatio } : {}),
+            ...(grokSize.resolution ? { resolution: grokSize.resolution } : {}),
+            ...(payload.provider.responseFormatB64Json ? { response_format: 'b64_json' } : {}),
+          }),
+        },
+        resolveImageTimeoutSeconds(payload),
+        payload.provider,
+      )
+
+      if (!response.ok) {
+        throw new Error(await readErrorMessage(response))
+      }
+
+      return parseProviderImageJsonResponse(response, 'Images API', resolveImageTimeoutSeconds(payload))
+    }
+
+    const response = await fetchWithTimeout(
+      buildApiUrl(payload.provider.baseUrl, 'images/generations'),
+      {
+        method: 'POST',
+        headers: {
+          ...buildHeaders(apiKey),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: payload.provider.model,
+          prompt,
+          size: payload.params.size,
+          // 反代兼容：优先拿 b64_json，避免只返回完成态却无图
+          ...(!Object.keys(resolveImageCapabilities(payload.provider)).length || payload.provider.responseFormatB64Json ? { response_format: 'b64_json' } : {}),
+          ...imageExtensionFields(payload.params, payload.provider),
+          n: 1,
+          // 下列字段部分反代会忽略；保留以兼容官方 OpenAI
+          output_format: payload.params.output_format,
+          moderation: payload.params.moderation,
+          ...(payload.provider.codexCli ? {} : { quality: payload.params.quality }),
+          ...(['jpeg', 'webp'].includes(payload.params.output_format)
+            && payload.params.output_compression != null
+            ? { output_compression: payload.params.output_compression }
+            : {}),
+        }),
+      },
+      resolveImageTimeoutSeconds(payload),
+        payload.provider,
+      )
+
+    if (!response.ok) {
+      throw new Error(await readErrorMessage(response))
+    }
+
+    return parseProviderImageJsonResponse(response, 'Images API', resolveImageTimeoutSeconds(payload))
+  }
+
+  return payload.inputImages.length ? runSingleEdit() : runSingleGeneration()
+}
+
+async function callResponsesApi(
+  payload: TaskExecutionPayload,
+  apiKey: string,
+  options: ExecuteImageTaskOptions = {},
+): Promise<GeneratedImageResult[]> {
+  // 仅当模型本身是 images-only（如 gpt-image-2）时回退 Images API。
+  // 配置名包含 image-2 但模型 ID 为 gpt-5.x 时，不回退。
+  if (isImagesOnlyModel(payload.provider.model)) {
+    return callImagesApi(payload, apiKey, options)
+  }
+
+  const timeoutSeconds = resolveImageTimeoutSeconds(payload)
+  const runSingle = () => withOutgoingReferenceRequest([...payload.inputImages, ...(payload.maskImage ? [payload.maskImage] : [])], async () => {
+    const inputImageDataUrls = await Promise.all(
+      payload.inputImages.map((image) => fileToDataUrl(image.filePath, image.mimeType, payload.provider.referenceImageMode)),
+    )
+    if (shouldAddBlankReference(payload.provider, 'image', inputImageDataUrls.length)) {
+      inputImageDataUrls.push(await blankReferenceUrl(false))
+    }
+    let maskDataUrl = payload.maskImage
+      ? await fileToDataUrl(payload.maskImage.filePath, payload.maskImage.mimeType)
+      : null
+    if (maskDataUrl && inputImageDataUrls[0] && payload.provider.referenceImageMode === 'pixel') {
+      const mask = Buffer.from(maskDataUrl.split(',')[1], 'base64')
+      const aligned = await alignReferenceMask(mask, Buffer.from(inputImageDataUrls[0].split(',')[1], 'base64'))
+      if (aligned !== mask) maskDataUrl = `data:image/png;base64,${aligned.toString('base64')}`
+    }
+
+    const body = {
+      model: payload.provider.model,
+      input: createResponsesInput(payload.prompt, inputImageDataUrls),
+      tools: [
+        {
+          ...createResponsesImageTool(payload),
+          ...(maskDataUrl
+            ? {
+                input_image_mask: {
+                  image_url: maskDataUrl,
+                },
+              }
+            : {}),
+        },
+      ],
+      // 用户明确生图：强制触发 image_generation 工具
+      tool_choice: 'required',
+    }
+
+    const response = await fetchWithTimeout(
+      buildApiUrl(payload.provider.baseUrl, 'responses'),
+      {
+        method: 'POST',
+        headers: {
+          ...buildHeaders(apiKey),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      },
+      timeoutSeconds,
+      payload.provider,
+    )
+
+    if (!response.ok) {
+      throw new Error(await readErrorMessage(response))
+    }
+
+    return parseProviderImageJsonResponse(response, 'Responses API', timeoutSeconds)
+  })
+
+  return runSingle()
+}
+
+async function callCompletionsApi(
+  payload: TaskExecutionPayload,
+  apiKey: string,
+  options: ExecuteImageTaskOptions = {},
+): Promise<GeneratedImageResult[]> {
+  if (payload.maskImage || payload.params.annotation_mode) {
+    throw new Error('Completions 不支持独立遮罩或标注层，请在参考图上标记并在提示词中描述编辑要求')
+  }
+  const timeoutSeconds = resolveImageTimeoutSeconds(payload)
+  return withOutgoingReferenceRequest(payload.provider.publicReferenceEnabled ? [] : payload.inputImages, async () => {
+    const references = await Promise.all(payload.inputImages.map(image => {
+      if (!payload.provider.publicReferenceEnabled) {
+        return fileToDataUrl(image.filePath, image.mimeType, payload.provider.referenceImageMode)
+      }
+      if (!options.publicReferenceImageUrl) throw new Error('公网参考图链接生成器不可用')
+      return options.publicReferenceImageUrl(image)
+    }))
+    if (shouldAddBlankReference(payload.provider, 'image', references.length)) {
+      references.push(await blankReferenceUrl(Boolean(payload.provider.publicReferenceEnabled), options.publicBlankReferenceUrl))
+    }
+    const runSingle = async () => {
+      const response = await fetchWithTimeout(buildApiUrl(payload.provider.baseUrl, 'chat/completions'), {
+        method: 'POST',
+        headers: { ...buildHeaders(apiKey), 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: payload.provider.model,
+          messages: [{
+            role: 'user',
+            content: references.length
+              ? [
+                  { type: 'text', text: payload.prompt },
+                  ...references.map(url => ({ type: 'image_url', image_url: { url } })),
+                ]
+              : payload.prompt,
+          }],
+          modalities: ['image', 'text'],
+          stream: false,
+          size: payload.params.size.trim() || 'auto',
+        }),
+      }, timeoutSeconds, payload.provider)
+      if (!response.ok) throw new Error(await readErrorMessage(response))
+      return parseProviderImageJsonResponse(response, 'Completions API', timeoutSeconds)
+    }
+    return runSingle()
+  })
+}
+
+export function isResponsesCapableModel(model: string | null | undefined) {
+  const value = String(model ?? '').trim().toLowerCase()
+  if (!value) return false
+  // 对话/工具模型：应走 /v1/responses + image_generation，而不是 /v1/images/*
+  if (isImagesOnlyModel(value)) return false
+  return (
+    value.includes('gpt-5')
+    || value.startsWith('gpt-4.1')
+    || value.startsWith('gpt-4o')
+    || value.startsWith('chatgpt')
+    || /^o[1-4]/.test(value)
+  )
+}
+
+export async function executeImageTask(
+  db: AppDatabase,
+  payload: TaskExecutionPayload,
+  apiKey: string,
+  options: ExecuteImageTaskOptions = {},
+) {
+  void db
+  if (isVideoApi(payload.provider.apiMode)) throw new Error('请选择图片 API 配置')
+  for (const image of payload.inputImages) await assertReferenceModeSupported(image, payload.provider.referenceImageMode)
+  if (payload.maskImage && payload.provider.referenceImageMode && payload.provider.referenceImageMode !== 'original') await assertReferenceModeSupported(payload.maskImage, payload.provider.referenceImageMode === 'pixel' ? 'lossless' : payload.provider.referenceImageMode)
+  const extensionError = imageExtensionError(payload.params, payload.provider, payload.inputImages.length, Boolean(payload.maskImage))
+  if (extensionError) throw new Error(extensionError)
+  const maxImages = resolveEffectiveMaxReferenceImages(payload.provider)
+  if (payload.inputImages.length > maxImages) {
+    throw new Error(`当前配置最多支持 ${maxImages} 张参考图`)
+  }
+  if (payload.provider.apiMode === 'responses') {
+    return callResponsesApi(payload, apiKey, options)
+  }
+  if (payload.provider.apiMode === 'completions') {
+    return callCompletionsApi(payload, apiKey, options)
+  }
+  if (payload.provider.apiMode === 'gemini') return callGeminiApi(payload, apiKey, options)
+  if (payload.provider.apiMode === 'muse_images') return callMuseImages(payload, apiKey, options)
+  if (payload.provider.apiMode === 'ark_images') {
+    return callArkImagesApi(payload, apiKey, options)
+  }
+  if (payload.provider.apiMode === 'wavespeed') {
+    return executeWaveSpeedImageTask(payload, apiKey, options)
+  }
+  if (payload.provider.apiMode === 'kie') {
+    return executeKieImageTask(payload, apiKey, options)
+  }
+  // 配置仍写 images，但模型是 gpt-5.x 等对话模型时，自动改走 Responses 生图
+  if (payload.provider.apiMode === 'images' && isResponsesCapableModel(payload.provider.model)) {
+    return callResponsesApi(payload, apiKey, options)
+  }
+  return callImagesApi(payload, apiKey, options)
+}
+
+export type VeniceBalanceResult = {
+  supported: true
+  unit: 'DIEM'
+  balance: number
+  balances: {
+    diem: number
+    usd: number
+  }
+  consumptionCurrency?: string | null
+  canConsume?: boolean
+  diemEpochAllocation?: number | null
+  raw?: unknown
+}
+
+/** 查询 Venice 账户余额（DIEM / USD） */
+function formatVeniceBalanceError(status: number, message: string) {
+  const text = message.trim()
+  const lower = text.toLowerCase()
+  if (
+    status === 401
+    || lower.includes('admin api key required')
+    || lower.includes('admin key required')
+  ) {
+    return 'Venice 查询余额需要 Admin API Key。当前 Key 多半是 Inference Only，请到 Venice 控制台生成 Admin Key 后再试。'
+  }
+  return text || ('HTTP ' + status)
+}
+
+export async function fetchVeniceBalance(
+  provider: Pick<ProviderProfileRecord, 'baseUrl' | 'timeoutSeconds' | 'proxyEnabled' | 'proxyUrl'>,
+  apiKey: string,
+): Promise<VeniceBalanceResult> {
+  const key = apiKey.trim()
+  if (!key) throw new Error('缺少 API Key，无法查询余额')
+  const baseUrl = provider.baseUrl?.trim()
+  if (!baseUrl) throw new Error('缺少 API URL，无法查询余额')
+
+  const response = await fetchWithTimeout(
+    buildApiUrl(baseUrl, 'billing/balance'),
+    {
+      method: 'GET',
+      headers: buildHeaders(key),
+    },
+    Math.min(Math.max(10, provider.timeoutSeconds || 30), 60),
+    provider as ProviderProfileRecord,
+  )
+  if (!response.ok) {
+    const message = await readErrorMessage(response)
+    throw new Error(formatVeniceBalanceError(response.status, message))
+  }
+
+  const payload = await response.json() as {
+    canConsume?: boolean
+    consumptionCurrency?: string | null
+    balances?: {
+      diem?: number
+      usd?: number
+      vcu?: number
+    }
+    diemEpochAllocation?: number | null
+    error?: string
+    message?: string
+  }
+
+  if (payload.error || payload.message) {
+    const message = String(payload.error || payload.message || '').trim()
+    if (message) throw new Error(formatVeniceBalanceError(response.status, message))
+  }
+
+  const diem = Number(payload.balances?.diem)
+  const usd = Number(payload.balances?.usd)
+  if (!Number.isFinite(diem) && !Number.isFinite(usd)) {
+    throw new Error('Venice 余额响应格式无效')
+  }
+
+  return {
+    supported: true,
+    unit: 'DIEM',
+    balance: Number.isFinite(diem) ? diem : 0,
+    balances: {
+      diem: Number.isFinite(diem) ? diem : 0,
+      usd: Number.isFinite(usd) ? usd : 0,
+    },
+    consumptionCurrency: payload.consumptionCurrency ?? null,
+    canConsume: payload.canConsume,
+    diemEpochAllocation: payload.diemEpochAllocation ?? null,
+    raw: payload,
+  }
+}
+
+
+export async function writeOutputImage(outputDir: string, fileId: string, image: GeneratedImageResult) {
+  Object.assign(image, prepareImageOutput(image))
+  const ext = image.mimeType === 'image/svg+xml' ? 'svg' : image.mimeType === 'image/gif' ? 'gif' : image.mimeType.includes('jpeg')
+    ? 'jpg'
+    : image.mimeType.includes('webp')
+      ? 'webp'
+      : 'png'
+  const filename = `output-${fileId}.${ext}`
+  const absolutePath = path.join(outputDir, filename)
+  await fs.mkdir(outputDir, { recursive: true })
+  await fs.writeFile(absolutePath, image.buffer)
+  const sha256 = crypto.createHash('sha256').update(image.buffer).digest('hex')
+  const size = readImageSize(image.buffer, image.mimeType) ?? await sharp(image.buffer, { animated: false }).metadata().then(meta => ({ width: meta.width, height: meta.height })).catch(() => null)
+
+  return {
+    fileName: filename,
+    bytes: image.buffer.byteLength,
+    mimeType: MIME_MAP[ext] || image.mimeType,
+    sha256,
+    width: size?.width ?? null,
+    height: size?.height ?? null,
+  }
+}
+
+const IMAGE_THUMBNAIL_MAX_SIZE = 720
+const IMAGE_THUMBNAIL_QUALITY = 90
+
+export async function writeOutputImageThumbnail(
+  thumbsDir: string,
+  fileId: string,
+  image: GeneratedImageResult,
+) {
+  const filename = `output-${fileId}.webp`
+  const absolutePath = path.join(thumbsDir, filename)
+  await fs.mkdir(thumbsDir, { recursive: true })
+
+  const thumbnailBuffer = await sharp(prepareImageOutput(image).buffer, { animated: false })
+    .rotate()
+    .resize(IMAGE_THUMBNAIL_MAX_SIZE, IMAGE_THUMBNAIL_MAX_SIZE, {
+      fit: 'inside',
+      withoutEnlargement: true,
+    })
+    .webp({ quality: IMAGE_THUMBNAIL_QUALITY })
+    .toBuffer()
+
+  await fs.writeFile(absolutePath, thumbnailBuffer)
+  const metadata = await sharp(thumbnailBuffer, { animated: false }).metadata()
+  const sha256 = crypto.createHash('sha256').update(thumbnailBuffer).digest('hex')
+
+  return {
+    fileName: filename,
+    bytes: thumbnailBuffer.byteLength,
+    mimeType: 'image/webp',
+    sha256,
+    width: metadata.width ?? null,
+    height: metadata.height ?? null,
+  }
+}
+
+function readImageSize(buffer: Buffer, mimeType: string) {
+  if (mimeType.includes('png') && buffer.length >= 24 && buffer.toString('ascii', 1, 4) === 'PNG') {
+    return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) }
+  }
+
+  if (mimeType.includes('jpeg') || mimeType.includes('jpg')) {
+    let offset = 2
+    while (offset + 9 < buffer.length) {
+      if (buffer[offset] !== 0xff) break
+      const marker = buffer[offset + 1]
+      const length = buffer.readUInt16BE(offset + 2)
+      if (marker >= 0xc0 && marker <= 0xc3) {
+        return {
+          width: buffer.readUInt16BE(offset + 7),
+          height: buffer.readUInt16BE(offset + 5),
+        }
+      }
+      offset += 2 + length
+    }
+  }
+
+  if (mimeType.includes('webp') && buffer.length >= 30 && buffer.toString('ascii', 0, 4) === 'RIFF') {
+    const chunk = buffer.toString('ascii', 12, 16)
+    if (chunk === 'VP8X' && buffer.length >= 30) {
+      return {
+        width: 1 + buffer.readUIntLE(24, 3),
+        height: 1 + buffer.readUIntLE(27, 3),
+      }
+    }
+    if (chunk === 'VP8 ' && buffer.length >= 30) {
+      return {
+        width: buffer.readUInt16LE(26) & 0x3fff,
+        height: buffer.readUInt16LE(28) & 0x3fff,
+      }
+    }
+  }
+
+  return null
+}

@@ -1,0 +1,240 @@
+import { t } from './i18n'
+import { discardCachedPreview, getCachedMediaBlob, putCachedMediaBlob } from './db'
+import { getPrivateCacheEpoch, isPrivateCacheEpoch } from './browserPrivacy'
+export type ImageLoadStage = 'idle' | 'preparing' | 'downloading' | 'decoding' | 'done' | 'error'
+
+export interface ImageLoadProgress {
+  stage: ImageLoadStage
+  loadedBytes: number
+  totalBytes: number | null
+  percent: number | null
+  expectedBytes: number | null
+}
+
+export function createInitialImageLoadProgress(): ImageLoadProgress {
+  return {
+    stage: 'idle',
+    loadedBytes: 0,
+    totalBytes: null,
+    percent: null,
+    expectedBytes: null,
+  }
+}
+
+export function formatByteSize(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`
+  const units = ['KB', 'MB', 'GB', 'TB']
+  let value = bytes / 1024
+  let unitIndex = 0
+  while (value >= 1024 && unitIndex < units.length - 1) {
+    value /= 1024
+    unitIndex += 1
+  }
+  return `${value >= 100 ? value.toFixed(0) : value >= 10 ? value.toFixed(1) : value.toFixed(2)} ${units[unitIndex]}`
+}
+
+export function resolveImageLoadPercent(progress: ImageLoadProgress) {
+  if (progress.percent != null) return progress.percent
+  const total = progress.totalBytes ?? progress.expectedBytes
+  if (!total || total <= 0) return null
+  return Math.min(99, Math.round((progress.loadedBytes / total) * 100))
+}
+
+export function getImageLoadStageLabel(progress: ImageLoadProgress, mediaKind: 'image' | 'video' = 'image') {
+  const percent = resolveImageLoadPercent(progress)
+  const total = progress.totalBytes ?? progress.expectedBytes
+  const downloadingLabel = mediaKind === 'video' ? t("下载视频") : t("下载原图")
+  const preparingLabel = mediaKind === 'video' ? t("准备加载视频...") : t("准备加载...")
+  const decodingLabel = mediaKind === 'video' ? t("准备播放...") : t("解码图片...")
+
+  if (progress.stage === 'preparing') return preparingLabel
+  if (progress.stage === 'downloading') {
+    if (percent != null) return `${downloadingLabel} ${percent}%`
+    if (total) {
+      return `${downloadingLabel} ${formatByteSize(progress.loadedBytes)} / ${formatByteSize(total)}`
+    }
+    return `${downloadingLabel} ${formatByteSize(progress.loadedBytes)}`
+  }
+  if (progress.stage === 'decoding') return decodingLabel
+  if (progress.stage === 'error') return t("加载失败")
+  return ''
+}
+
+export function isInstantImageSrc(src: string) {
+  return src.startsWith('data:') || src.startsWith('blob:')
+}
+
+export function decodeImageUrl(url: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const image = new Image()
+    image.onload = () => resolve()
+    image.onerror = () => reject(new Error(t("图片解码失败")))
+    image.src = url
+  })
+}
+
+async function downloadImageBlobWithProgress(
+  url: string,
+  onProgress: (progress: ImageLoadProgress) => void,
+  signal?: AbortSignal,
+  expectedBytes: number | null = null,
+): Promise<Blob> {
+  onProgress({
+    stage: 'downloading',
+    loadedBytes: 0,
+    totalBytes: expectedBytes,
+    percent: 0,
+    expectedBytes,
+  })
+
+  const response = await fetch(url, { signal })
+  if (!response.ok) {
+    throw new Error(t("图片下载失败 ({0})", response.status))
+  }
+
+  const headerTotal = Number(response.headers.get('Content-Length') || 0)
+  const totalBytes = Number.isFinite(headerTotal) && headerTotal > 0
+    ? headerTotal
+    : expectedBytes
+
+  if (!response.body) {
+    const blob = await response.blob()
+    onProgress({
+      stage: 'decoding',
+      loadedBytes: blob.size,
+      totalBytes: totalBytes ?? blob.size,
+      percent: 100,
+      expectedBytes,
+    })
+    return blob
+  }
+
+  const reader = response.body.getReader()
+  const chunks: Uint8Array[] = []
+  let loadedBytes = 0
+
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    if (!value) continue
+    chunks.push(value)
+    loadedBytes += value.byteLength
+    const percent = totalBytes
+      ? Math.min(99, Math.round((loadedBytes / totalBytes) * 100))
+      : null
+    onProgress({
+      stage: 'downloading',
+      loadedBytes,
+      totalBytes,
+      percent,
+      expectedBytes,
+    })
+  }
+
+  const blob = new Blob(chunks as BlobPart[], { type: response.headers.get('Content-Type') || 'application/octet-stream' })
+  onProgress({
+    stage: 'decoding',
+    loadedBytes: blob.size,
+    totalBytes: totalBytes ?? blob.size,
+    percent: 100,
+    expectedBytes,
+  })
+  return blob
+}
+interface PendingImageDownload {
+  promise: Promise<Blob>
+  controller: AbortController
+  listeners: Set<(progress: ImageLoadProgress) => void>
+  progress?: ImageLoadProgress
+  fromCache?: boolean
+  saved?: boolean
+}
+const pendingImageDownloads = new Map<string, PendingImageDownload>()
+
+export async function fetchMediaWithProgress(
+  url: string,
+  onProgress: (progress: ImageLoadProgress) => void,
+  signal?: AbortSignal,
+  expectedBytes: number | null = null,
+  mode: 'image' | 'repair' | 'video' = 'image',
+) {
+  const epoch = getPrivateCacheEpoch()
+  const key = `${epoch}:${mode === 'video' ? 'video' : 'image'}:${url}`
+  let pending = pendingImageDownloads.get(key)
+  if (!pending) {
+    const entry: PendingImageDownload = {
+      controller: new AbortController(), listeners: new Set(), promise: Promise.resolve(new Blob()),
+    }
+    entry.promise = (async () => {
+      if (mode === 'repair') await discardCachedPreview(url)
+      const cached = mode === 'image' ? await getCachedMediaBlob(url).catch(() => undefined) : undefined
+      if (entry.controller.signal.aborted) throw new DOMException('Aborted', 'AbortError')
+      if (!isPrivateCacheEpoch(epoch)) throw new Error('Login changed')
+      if (cached instanceof Blob && cached.size > 0 && cached.type.startsWith('image/')
+        && (!expectedBytes || expectedBytes === cached.size)) {
+        entry.fromCache = true
+        return cached
+      }
+      if (cached !== undefined) await discardCachedPreview(url)
+      if (!isPrivateCacheEpoch(epoch)) throw new Error('Login changed')
+      const blob = await downloadImageBlobWithProgress(url, (progress) => {
+        entry.progress = progress
+        for (const listener of entry.listeners) listener(progress)
+      }, entry.controller.signal, expectedBytes)
+      if (!isPrivateCacheEpoch(epoch)) throw new Error('Login changed')
+      if (!blob.size) throw new Error(t('加载失败'))
+      return blob
+    })().finally(() => {
+      if (pendingImageDownloads.get(key) === entry) pendingImageDownloads.delete(key)
+    })
+    pendingImageDownloads.set(key, entry)
+    pending = entry
+  }
+  const entry = pending
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    let settled = false
+    const cleanup = () => {
+      entry.listeners.delete(onProgress)
+      signal?.removeEventListener('abort', abort)
+    }
+    const abort = () => {
+      if (settled) return
+      settled = true
+      cleanup()
+      if (entry.listeners.size === 0) {
+        if (pendingImageDownloads.get(key) === entry) pendingImageDownloads.delete(key)
+        entry.controller.abort()
+      }
+      reject(new DOMException('Aborted', 'AbortError'))
+    }
+    entry.listeners.add(onProgress)
+    if (entry.progress) onProgress(entry.progress)
+    signal?.addEventListener('abort', abort, { once: true })
+    entry.promise.then((blob) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      if (!isPrivateCacheEpoch(epoch)) { reject(new Error('Login changed')); return }
+      onProgress({ stage: 'decoding', loadedBytes: blob.size, totalBytes: blob.size, percent: 100, expectedBytes })
+      resolve(blob)
+    }, (error) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(error)
+    })
+    if (signal?.aborted) abort()
+  })
+  return {
+    blob,
+    fromCache: Boolean(entry.fromCache),
+    // Persist only after the actual viewer has decoded the bytes. Concurrent
+    // viewers share a single download and at most one best-effort write.
+    saveDecodedImage() {
+      if (entry.fromCache || entry.saved || mode === 'video' || !blob.type.startsWith('image/')) return
+      if (!isPrivateCacheEpoch(epoch) || signal?.aborted || (expectedBytes && blob.size !== expectedBytes)) return
+      entry.saved = true
+      void putCachedMediaBlob(url, blob).catch(() => undefined)
+    },
+  }
+}

@@ -1,0 +1,327 @@
+// This file replaces App.xaml.cs and the shell icon only in a temporary QA build.
+using System.Net;
+using System.Net.Sockets;
+using System.Net.Http.Json;
+using System.Numerics;
+using System.Security.Cryptography;
+namespace Pictelier;
+
+internal sealed class Tray(Studio owner):IDisposable
+{
+    public bool Active=>true;
+    public void Show(){App.Log("FAIL attempted to show a window");Environment.Exit(3);}
+    public void Hide()=>owner.AppWindow.Hide();
+    public void Update(string title){}
+    public void Dispose(){}
+}
+
+public partial class App:Application
+{
+    private Studio? studio;
+    private static string LogPath=>Path.Combine(Service.Home,"smoke.txt");
+    internal static void Log(string text)=>File.AppendAllText(LogPath,text+Environment.NewLine);
+    internal static void Check(bool test,string label){if(!test)throw new InvalidOperationException(label);}
+    internal static void Fail(Exception e){Log($"FAIL {e.GetType().Name} {e.HResult:X8} {e.Message}\n{e.StackTrace}");Environment.Exit(2);}
+    public App(){
+        AppDomain.CurrentDomain.UnhandledException+=(_,e)=>{if(e.ExceptionObject is Exception ex)Fail(ex);};
+        UnhandledException+=(_,e)=>Fail(e.Exception??new InvalidOperationException(e.Message));
+        InitializeComponent();
+    }
+    protected override async void OnLaunched(LaunchActivatedEventArgs args){
+        try{
+            bool again=Environment.GetCommandLineArgs().Contains("--relaunch-check");
+            Check(File.Exists(Path.Combine(Service.Home,".test-only")),"dedicated QA directory");
+            if(again)Check(File.Exists(Path.Combine(Service.Home,".relaunch"))&&File.Exists(LogPath),"missing QA restart marker");
+            else Check(!Directory.Exists(Service.ConfigDir)&&!Directory.Exists(Path.Combine(Service.Home,"data")),"new QA directory required");
+            Log("WinUI initialized");studio=new Studio();Check(!studio.AppWindow.IsVisible,"window visibility");
+            if(again)await studio.RelaunchAsync();else await studio.SmokeAsync();
+        }catch(Exception ex){Fail(ex);}
+    }
+}
+
+internal sealed partial class SetupForm
+{
+    public static string ReadTestBackup(string path)=>ReadRecoveryFile(path);
+    internal string TestOnlyCode {get;private set;}="";
+    public async Task SmokeAsync(int port,string pass,bool web){
+        App.Log("Construct setup controls");var surface=Build();App.Log("Setup constructed");
+        foreach(var key in original.Select(e=>e.Key))App.Check(inputs.ContainsKey(key),key);
+        App.Check(original.Count==26,"public field count");
+        ((ComboBox)inputs["HOST"]).SelectedIndex=0;
+        ((TextBox)inputs["APP_PORT"]).Text=port.ToString();
+        ((ToggleSwitch)inputs["WEB_ENABLED"]).IsOn=web;
+        ((TextBox)inputs["API_BASE_PATH"]).Text="qa";
+        ((TextBox)inputs["INSTANCE_NAME"]).Text="绘坊隔离验收";
+        ((ToggleSwitch)inputs["AUTO_OPEN"]).IsOn=false;
+        if(first){
+            App.Check(original.Num("APP_PORT")==8787&&original.Flag("WEB_ENABLED")&&secret.Password.Length>=32,"defaults");
+            password.Password=repeat.Password=pass;App.Check(newCode.Length==71&&!protectSecret.IsChecked.GetValueOrDefault(),"new credential defaults");
+            App.Check(!CheckCredentials(),"unsaved recovery code");
+            recoverySaved.IsChecked=true;TestOnlyCode=newCode;
+            foreach(int mode in new[]{1,2,3}){
+                recoverySource.SelectedIndex=mode;App.Check(Restoring&&!CheckCredentials(),"missing source credential");
+                sourceCredential.Password=pass;
+                App.Check(mode==3?!CheckCredentials():CheckCredentials(),"credential source selection");
+            }
+            recoverySource.SelectedIndex=0;App.Check(!Restoring&&sourceCredential.Password=="","reset source before submit");
+            protectSecret.IsChecked=true;await SubmitAsync();App.Check(!choosingAccount,"wizard next");
+        }else current.Password=pass;
+        App.Log("Setup populated");foreach(int width in new[]{540,1280}){
+            surface.Measure(new Windows.Foundation.Size(width,680));surface.Arrange(new Windows.Foundation.Rect(0,0,width,680));
+        }
+        App.Check(ReadPublic(out var cfg)&&cfg.Count==26&&cfg.Str("HOST")=="127.0.0.1"&&cfg.Num("APP_PORT")==port&&port!=8787&&cfg.Flag("WEB_ENABLED")==web,"loopback settings");
+        App.Log("Apply settings");await SubmitAsync();App.Check(password.Password==""&&secret.Password==""&&current.Password==""&&saving,"settings submission: "+feedback.Text);
+    }
+}
+
+internal sealed partial class Gallery
+{
+    public void CheckCodes(){
+        foreach(bool value in new[]{false,true,false}){
+            codes.IsChecked=value;
+            var label=Localize.T(value?"含使用码":"不含使用码");
+            App.Check(codes.Content is StackPanel row&&row.Children.Last() is TextBlock text&&text.Text==label,"code filter label");
+            App.Check(Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(codes)==label&&ToolTipService.GetToolTip(codes) as string==label,"code filter hint");
+            App.Check(Route().Contains("showUsageCodeTasksForAdmin=1")==value,"code filter route");
+        }
+    }
+}
+
+internal sealed partial class Composer
+{
+    public async Task ExerciseSubmitAsync(string endpoint){
+        await LoadAsync(CancellationToken.None);
+        App.Check(selected.Str("id").Length>0&&(await app.Api.GetAsync("/api/admin/provider-profiles")).AsArray().Single().Str("baseUrl")==endpoint,"mock profile only");
+        references.Clear();RefreshOptions();
+        prompt.Text="synthetic-pictelier-test";
+        await SubmitAsync();
+        App.Check(File.Exists(DraftIndex)&&!File.ReadAllText(DraftIndex).Contains("synthetic-pictelier-test"),"encrypted draft");
+    }
+}
+
+internal sealed partial class UsageEvents
+{
+    public async Task ExerciseAsync(){
+        await LoadAsync(true,null,1);
+        App.Check(SelectedId.Length>0&&results.Children.Count>1,"usage code creation history: "+status.Text);
+        time.SelectedIndex=4;bucket.SelectedIndex=5;checks[0].IsChecked=checks[1].IsChecked=true;
+        var result=await app.Api.GetAsync(Query());
+        App.Check(result.Obj("summary").Num("createCount")==1&&result.Obj("filters").Arr("eventCategories").Count==2,"custom range, event filters and summary");
+        task.Text=Guid.NewGuid().ToString();await LoadAsync(false,null,1);
+        App.Check(results.Children.Count==1,"empty task filter");
+        App.Log("PASS native usage history, time range, multiple categories, task filter");
+    }
+}
+
+internal sealed partial class Studio
+{
+    private string firstRecovery="";
+    public async Task RelaunchAsync(){
+        App.Check(!autoApply&&autoCheck,"legacy update settings must be notify-only on upgrade");
+        service.Start("boot-tray");
+        using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        while(page!="login")await Task.Delay(60,limit.Token);
+        App.Check(!IsAdmin&&Api.Session==""&&connected&&!WebEnabled&&!AppWindow.IsVisible,"second process requires manual login");
+        App.Log("PASS authenticated exit -> new desktop process shows login; R1 tray preference ignored");
+        Closed+=(_,_)=>App.Log("PASS clean shutdown");await Run(ExitAsync);
+    }
+    private async Task ExerciseRecoveryAsync(string pass){
+        var settings=await ReadConfigAsync();
+        App.Check(settings.Flag("hasRecovery")&&settings.Flag("protectedSecret")&&!settings.Flag("locked"),"secure first launch");
+        App.Check(actions.Children.OfType<Button>().Any(x=>x.Tag as string=="signout"),"top signout button");
+        Navigate("recovery");
+        foreach(bool english in new[]{false,true}){
+            Localize.English=english;
+            var locked=(JsonObject)settings.DeepClone();locked["locked"]=true;
+            foreach(var view in new[]{BuildRecoveryView(settings),BuildRecoveryView(settings,true),BuildRecoveryView(locked),new SetupForm(this,locked,default).Build()}){
+                foreach(int width in new[]{540,1250}){view.Measure(new Windows.Foundation.Size(width,710));view.Arrange(new Windows.Foundation.Rect(0,0,width,710));}
+            }
+        }
+        Localize.English=false;
+        var phrase=Guid.NewGuid().ToString("N");
+        var backup=await ExportRecoveryAsync(new{revision=settings.Str("revision"),currentPassword=pass,passphrase=phrase});
+        var path=Path.Combine(Directory.GetParent(Service.Home)!.FullName,"synthetic.pictelier-key");
+        WriteRecoveryFile(path,backup);
+        App.Check(SetupForm.ReadTestBackup(path)==backup&&!backup.Contains(phrase)&&!backup.Contains(pass),"encrypted file round trip");
+        bool refused=false;try{WriteRecoveryFile(path,backup);}catch(IOException){refused=true;}
+        App.Check(refused,"do not overwrite exported file");
+        Navigate("home");App.Log("PASS recovery modes, locked setup, native encrypted export/import and visible signout");
+    }
+    // No network, timers, real tray or installer here. The separate console fixture drives the actual helper.
+    private void ExerciseUpdatePolicy(){
+        App.Check(autoCheck&&!autoApply&&!previews&&page=="home"&&!AppWindow.IsVisible&&IsAdmin,"update defaults");
+        var revision=WindowsBuild.Revision+1;
+        var stable=new WindowsRelease($"v{WindowsBuild.Core}-win.{revision}",WindowsBuild.Core,revision,false,"",123,new string('0',64),new Uri("https://example.invalid/fixture"),true);
+        available=stable;hiddenSince=Environment.TickCount64-310000;
+        App.Check(!CanInstall(true),"no automatic install by default");
+        autoApply=true;
+        App.Check(CanInstall(true),"eligible tray revision");
+        hiddenSince=Environment.TickCount64-1000;App.Check(!CanInstall(true),"recently hidden");hiddenSince-=310000;
+        foreach(var other in new[]{stable with{Preview=true},stable with{Immutable=false},stable with{Core="9.9.9.9"}}){
+            available=other;App.Check(!CanInstall(true),"release ineligible for unattended use");
+        }
+        available=stable;failedTag=stable.Tag;App.Check(!CanInstall(true),"no automatic retry after failure");failedTag="";
+        dialogOpen=true;App.Check(!CanInstall(true),"dialog blocks unattended use");dialogOpen=false;
+        Prefs["persistInputOnRestart"]=false;App.Check(!CanInstall(true),"volatile input blocks unattended use");
+        Navigate("updates");App.Check(!CanInstall(false),"volatile input blocks manual installation");
+        Prefs["persistInputOnRestart"]=true;App.Check(CanInstall(false)&&!CanInstall(true),"manual installation on updates page");
+        autoApply=false;hiddenSince=0;available=null;Navigate("home");
+        App.Log("PASS update opt-in, 5 minute idle gate, release eligibility, failed tag, dialog and draft protection");
+    }
+    private async Task ExerciseTaskAsync(byte[] png,TcpListener mock,bool finish=false){
+        using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(32));
+        var started=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var endpoint=$"http://127.0.0.1:{((IPEndPoint)mock.LocalEndpoint).Port}/v1";
+        async Task Serve(){
+            using var socket=await mock.AcceptTcpClientAsync(limit.Token);
+            using var stream=socket.GetStream();using var reader=new StreamReader(stream,System.Text.Encoding.ASCII);
+            var line=await reader.ReadLineAsync(limit.Token);App.Check(line!=null&&line.StartsWith("POST /v1/images/generations "),"provider method");
+            int n=0;
+            while(await reader.ReadLineAsync(limit.Token) is {Length:>0} header)if(header.StartsWith("content-length:",StringComparison.OrdinalIgnoreCase))n=int.Parse(header[15..]);
+            App.Check(n>0&&n<65536,"provider body size");var chars=new char[n];await reader.ReadBlockAsync(chars,limit.Token);
+            App.Check(new string(chars).Contains("synthetic-pictelier-test"),"provider prompt");
+            started.TrySetResult();await release.Task.WaitAsync(limit.Token);
+            var body=System.Text.Json.JsonSerializer.Serialize(new{data=new[]{new{b64_json=Convert.ToBase64String(png)}}});
+            await stream.WriteAsync(System.Text.Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n{body}"),limit.Token);
+        }
+        if(!finish){
+            var draft=new ProviderDraft(null,false,true);draft.Select(ProviderMode.All[0]);draft.ChangeAddress(endpoint);
+            var node=draft.Payload();node["apiKey"]=Guid.NewGuid().ToString("N");node["timeoutSeconds"]=22;
+            App.Check(node.Str("baseUrl")==endpoint,"loopback mock address");
+            await Api.PostAsync("/api/admin/provider-profiles",node);App.Log("PASS native provider saved");
+        }else await Api.PutAsync("/api/admin/distribution",new{enabled=true,maxConcurrentTasks=1});
+        var reply=Serve();await composer!.ExerciseSubmitAsync(endpoint);await started.Task.WaitAsync(limit.Token);
+        if(finish)await composer.ExerciseSubmitAsync(endpoint);
+        int questions=0;
+        Task<bool> Answer(ContentDialog question,bool accept){
+            questions++;
+            App.Check(question.DefaultButton==ContentDialogButton.Close&&question.CloseButtonText=="取消"&&question.PrimaryButtonText=="任务完成后退出","safe exit choices");
+            App.Check(question.Content is TextBlock label&&label.Text.Contains($"运行中 1 项，排队中 {(finish?1:0)} 项")&&!label.Text.Contains("synthetic-pictelier-test"),"live queue count, no task contents: "+(question.Content as TextBlock)?.Text);
+            return Task.FromResult(accept);
+        }
+        if(!finish){
+            await ExitWhenIdleAsync(question=>Answer(question,false));
+            App.Check(questions==1&&!done&&!exitRequested&&pendingExit==null&&desktopSurface.IsEnabled&&(await ReadConfigAsync()).Flag("running"),"decline retains running service");
+            App.Log("PASS running task: native exit dialog defaults to Cancel, cancel retains service");
+        }
+        var waiting=ExitWhenIdleAsync(question=>Answer(question,true));
+        while(cancelExit==null){if(waiting.IsCompleted){await waiting;throw new InvalidOperationException("missing wait");}await Task.Delay(30,limit.Token);}
+        App.Check(exitRequested&&!desktopSurface.IsEnabled&&!UpdateAllowed&&cancelExit.IsEnabled&&(string)cancelExit.Content=="取消退出","cancellable busy indicator");
+        await ExitWhenIdleAsync(question=>Answer(question,true));
+        await Task.Delay(2250,limit.Token); // Keep the worker busy through a full retry.
+        while(cancelExit?.IsEnabled==false)await Task.Delay(30,limit.Token);
+        App.Check(questions==(finish?1:2)&&!waiting.IsCompleted&&pendingExit!=null,"busy retry never asks twice");
+        if(finish){
+            release.SetResult();await reply;await Serve();
+            App.Log("PASS live queue: 1 running + 1 queued, confirmed once, both model requests completed");
+            await waiting.WaitAsync(limit.Token);return;
+        }
+        pendingExit!.Cancel();await waiting;
+        App.Check(pendingExit==null&&!done&&!exitRequested&&cancelExit==null&&desktopSurface.IsEnabled&&(await ReadConfigAsync()).Flag("running"),"revoke waiting");
+        App.Log("PASS waiting can be revoked after a busy retry, no duplicate prompt, same service");
+        release.SetResult();await reply;
+        string id=(await Api.GetAsync("/api/tasks")).Arr("items").Single().Str("id");App.Check(Guid.TryParse(id,out _),"task id");
+        JsonObject task;
+        while(true){
+            task=(await Api.GetAsync(ViewerMedia.TaskRoute(id),limit.Token)).Obj("task");
+            if(task.Str("status") is "succeeded" or "done")break;
+            App.Check(task.Str("status") is not ("failed" or "error"),"task failed");await Task.Delay(200,limit.Token);
+        }
+        var result=ViewerMedia.Assets(task).Single(x=>x.Output);var bytes=await Api.BytesAsync(result.Route);
+        App.Check((await EditorPixels.DecodeAsync(bytes)).Width==120,"result PNG");
+        var path=Path.Combine(Service.Home,"download.png");await Api.DownloadAsync(result.Route,path);App.Check(File.ReadAllBytes(path).SequenceEqual(bytes),"download");
+        var updated=await Api.PatchAsync(ViewerMedia.TaskRoute(id),new{isFavorite=true});App.Check(updated.Obj("task").Flag("isFavorite"),"favorite");
+        ShowDetail(id);App.Check(body.Child is DetailPage,"detail");Navigate("home");await composer.ReuseAsync(task);await composer.AddReferenceAsync(bytes,"synthetic.png");await composer.FlushDraftAsync();
+        App.Log("PASS native composer -> local synthetic provider -> gallery, detail, favorite, download, reuse, reference and draft");
+    }
+    private async Task FormAsync(int port,string pass,bool web){
+        page="portable";App.Log("Read public config");var view=await ReadConfigAsync();App.Log("Config received");var form=new SetupForm(this,view,CancellationToken.None);
+        await form.SmokeAsync(port,pass,web);
+        if(view.Flag("first"))firstRecovery=form.TestOnlyCode;
+        App.Check(WebEnabled==web&&connected&&config.Num("APP_PORT")==port,"settings apply");
+        App.Check(Title=="绘坊隔离验收 · Windows "+WindowsBuild.Display,"title preserves custom name and version on restart");
+        App.Log("PASS configured window title: "+Title);
+        App.Log(web?"PASS private settings RPC: web on, custom API prefix":"PASS desktop only: web off, named pipe");
+    }
+    public async Task SmokeAsync(){
+        App.Log("Hidden WinUI window created");
+        App.Check(logo.NavigateUri.AbsoluteUri=="https://github.com/EttijBaqaee/Pictelier-Windows"&&logo.Content is StackPanel brand&&brand.Children[0] is Image&&brand.Children[1] is TextBlock,"logo GitHub hyperlink");
+        App.Log("PASS native icon and title share the Windows GitHub hyperlink (offline)");
+        App.Check(Title=="Pictelier 绘坊 · Windows "+WindowsBuild.Display&&File.ReadAllText(Path.Combine(Service.Core,"portable","windows-version.txt")).Trim()==WindowsBuild.Tag,"title and release tag");
+        App.Log("PASS initial window title: "+Title);
+        await WindowsFeedTests.RunAsync();App.Log("PASS offline GitHub release selection, download, integrity and cancellation");
+        var listener=new TcpListener(IPAddress.Loopback,0);listener.Start();int port=((IPEndPoint)listener.LocalEndpoint).Port;listener.Stop();
+        var pass=Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+        service.Start("boot-tray");App.Log("Manager started");await FormAsync(port,pass,false);
+        App.Check(page=="login"&&!IsAdmin,"initial admin login screen");
+        await AdminLoginAsync(pass);App.Check(IsAdmin&&page=="home"&&work!=null,"native sign-in: "+toast.Message);
+        var sessionFile=Path.Combine(Service.ConfigDir,"desktop-session.bin");
+        App.Check(!File.Exists(sessionFile),"no persisted desktop session");
+        var initial=Auth.Str("cacheIdentity");await ExerciseRecoveryAsync(pass);
+        App.Check(IsAdmin&&Auth.Str("cacheIdentity")==initial,"active process session");
+        await VerifyPasswordAsync(pass,CancellationToken.None);await Api.GetAsync("/api/admin/data/media-stats");
+        App.Log("PASS admin login, memory-only session, administrator recheck, pipe media stats");
+        foreach(bool english in new[]{false,true}){
+            // Mirror the language switch in PreferencesView: pages own localized captions.
+            Localize.English=english;DropWorkspace();
+            foreach(var route in new[]{"settings","updates","providers","distribution","events","reminderAdmin","backup","sync","announcements","help","account","home"}){
+                App.Log("Measure "+route);var old=body.Child;Navigate(route);
+                App.Check(page==route&&body.Child!=null&&old!=body.Child,"load "+route+": "+toast.Message);
+                foreach (int width in new[]{560,1250}){
+                    FitHeader(width);header.Measure(new Windows.Foundation.Size(width,110));
+                    App.Check(header.DesiredSize.Width<=width,"header overflow");
+                    body.Measure(new Windows.Foundation.Size(width,710));body.Arrange(new Windows.Foundation.Rect(0,0,width,710));
+                }
+                await Task.Yield();
+            }
+            gallery!.CheckCodes();App.Log("PASS gallery code toggle off/on/off, tooltip, automation name and query "+(english?"en":"zh"));
+            App.Log("PASS native page construction and layout (560/1250) "+(english?"en":"zh"));
+        }
+        Localize.English=false;DropWorkspace();Navigate("home");gallery!.CheckCodes();
+        var raster=new EditorPixels(120,80);var dot=new EditorMark(EditorTool.Pen,new(26,26),new(26,26),28,0xff3355ff);
+        var text=new EditorMark(EditorTool.Text,new(51,2),new(119,46),1,0xff222222){Text="绘坊",FontSize=18};
+        var doc=new EditorDocument(120,80,Matrix3x2.Identity,null,[dot,text]);EditorRenderer.Render(raster,doc);
+        int center=(26*120+26)*4+3;App.Check(raster.Bytes[center]>200,"paint");
+        var png=await raster.PngAsync();var restored=await EditorPixels.DecodeAsync(png);
+        EditorRenderer.Render(raster,doc,dot with{Tool=EditorTool.Erase,Width=10});App.Check(raster.Bytes[center]==0,"erase");
+        var rotated=doc.Rotate(true).Flip(true).Crop(new(2,4,65,102));var bg=EditorRenderer.Background(restored,rotated,65,102);
+        App.Check(bg.Width==65&&bg.Height==102&&bg.Bytes.Any(b=>b!=0),"rotate flip crop");
+        restored.PrepareLayer("mask");var mask=await restored.PngAsync();var reopened=await raster.DecodeLayerAsync(mask,"mask");
+        App.Check(reopened.Bytes[center]>200&&reopened.Bytes[3]==0,"mask polarity");
+        App.Check((await ImageEditor.PreviewAsync(png,mask,"mask")).Length>60,"mask preview");
+        foreach(var mode in new[]{"edit","mask","markup"}){_=ImageEditor.EditAsync(this,png,mode);App.Check(overlay.Child is ImageEditor,"editor");CloseEditor();}
+        App.Log("PASS native WIC PNG, GDI+ text, pen/erase, rotate/flip/crop, mask, 3 editor views");
+        using var mock=new TcpListener(IPAddress.Loopback,0);mock.Start();
+        App.Check(((IPEndPoint)mock.LocalEndpoint).Port!=8787,"isolated mock port");
+        await ExerciseTaskAsync(png,mock);
+        ExerciseUpdatePolicy();
+        await FormAsync(port,pass,true);App.Check(IsAdmin&&Auth.Str("cacheIdentity")==initial,"session after switch");
+        await Api.PutAsync("/api/admin/distribution",new{enabled=true});var created=await Api.PostAsync("/api/admin/usage-codes",new{name="test"});
+        await new UsageEvents(this).ExerciseAsync();
+        var jar=new CookieContainer();using var web=new HttpClient(new HttpClientHandler{CookieContainer=jar,UseProxy=false,AllowAutoRedirect=false});
+        var uri=new Uri($"http://127.0.0.1:{port}/qa/api/auth/code/login");
+        using var result=await web.PostAsJsonAsync(uri,new{code=created.Str("code")});result.EnsureSuccessStatusCode();
+        var user=jar.GetCookies(uri)[$"pictelier_{port}"]!.Value;
+        var draftRoot=LocalDir;await LogoutAsync();
+        App.Check(!IsAdmin&&page=="login"&&Api.Session==""&&WebEnabled,"signout returns to login with Web still running");
+        Navigate("recovery");App.Check(page=="recovery"&&!IsAdmin,"public native recovery page");Navigate("login");
+        Api.Session=user;await RefreshAuthAsync();Navigate("home");
+        App.Check(!IsAdmin&&page=="login"&&Api.Session==""&&!File.Exists(sessionFile),"reject non-admin session");
+        using var still=await web.GetAsync(new Uri(uri,"../status"));App.Check((await still.Content.ReadFromJsonAsync<JsonObject>()).Str("role")=="user","retain web login");
+        await AdminLoginAsync(pass);App.Check(LocalDir==draftRoot,"draft folder independent from login token");
+        await FormAsync(port,pass,false);App.Check(IsAdmin&&!AppWindow.IsVisible,"private desktop mode");
+        await LogoutAsync();App.Check(!IsAdmin,"logout");
+        Navigate("updates");App.Check(page=="login"&&!UpdateAllowed,"no updater without administrator login");
+        App.Log("PASS desktop rejects Web user session, standalone Web usage code not revoked, admin re-login, logout");
+        Navigate("recovery");var lockedState=await ReadConfigAsync();
+        var replacement=Convert.ToHexString(RandomNumberGenerator.GetBytes(28));
+        await ApplyRecoveryAsync("resetAdmin",new{revision=lockedState.Str("revision"),code=firstRecovery,password=replacement,newCode=RecoveryCodes.Create()});
+        firstRecovery="";App.Check(page=="login"&&!IsAdmin&&Api.Session==""&&connected&&!WebEnabled,"manual login after recovery");
+        await AdminLoginAsync(replacement);App.Check(IsAdmin&&!File.Exists(sessionFile),"fresh login before restart");
+        App.Log("PASS native recovery -> sign-in required -> new password accepted with Web off");
+        File.WriteAllText(UpdatePrefs,new JsonObject{["check"]=true,["tray"]=true,["build"]="v0.3.66.28-win.1"}.ToJsonString());
+        File.WriteAllText(Path.Combine(Service.Home,".relaunch"),"synthetic");
+        Closed+=(_,_)=>App.Log("PASS first process shutdown");await ExerciseTaskAsync(png,mock,true);
+    }
+}

@@ -1,0 +1,42 @@
+{
+  "name": "pictelier",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "version": "0.3.66.28",
+  "type": "module",
+  "scripts": {
+    "sync-version": "node scripts/sync-version.mjs",
+    "release:tag": "npm run sync-version && node scripts/release-tag.mjs",
+    "dev": "vite",
+    "dev:server": "npm run sync-version && npm --prefix server run dev",
+    "build:server": "npm run sync-version && npm --prefix server run build",
+    "build": "npm run sync-version && tsc -b && vite build",
+    "build:web": "npm run sync-version && tsc -b && vite build",
+    "check:startup": "node scripts/regression/startup.mjs",
+    "check:references": "node scripts/regression/references.mjs",
+    "check:muse": "node scripts/regression/muse.mjs",
+    "check:maintenance": "node scripts/regression/maintenance.mjs",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "fabric": "^7.4.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zustand": "^5.1.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "ws": "^8.23.1"
+  }
+}

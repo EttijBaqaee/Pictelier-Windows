@@ -1,0 +1,46 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
+    <Platforms>x64</Platforms>
+    <Platform>x64</Platform>
+    <PlatformTarget>x64</PlatformTarget>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <RootNamespace>Pictelier</RootNamespace>
+    <ApplicationIcon>..\..\public\favicon.ico</ApplicationIcon>
+    <ApplicationManifest>native.manifest</ApplicationManifest>
+    <WindowsPackageType>None</WindowsPackageType>
+    <UseWinUI>true</UseWinUI>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <WindowsAppSdkDeploymentManagerInitialize>false</WindowsAppSdkDeploymentManagerInitialize>
+    <WindowsAppSDKBootstrapInitialize>false</WindowsAppSDKBootstrapInitialize>
+    <WebView2LoaderPreference>None</WebView2LoaderPreference>
+    <WebView2NeverCopyLoaderDllToOutputDirectory>true</WebView2NeverCopyLoaderDllToOutputDirectory>
+    <SelfContained>true</SelfContained>
+    <PublishTrimmed>false</PublishTrimmed>
+    <PublishReadyToRun>false</PublishReadyToRun>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Version>0.3.66.28</Version>
+    <Product>Pictelier 绘坊</Product>
+    <Description>Pictelier 绘坊 · Windows 桌面版</Description>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- WinUI's meta-package declares WebView2 for the optional WebView control.
+         This desktop app has no embedded browser; do not resolve or ship its assets. -->
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3179.45" ExcludeAssets="all" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.4948" />
+    <Content Include="..\..\public\pwa-icon-192.png" Link="Icon.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\public\favicon.ico" Link="App.ico" CopyToOutputDirectory="PreserveNewest" />
+    <EmbeddedResource Include="..\windows-version.txt" LogicalName="Pictelier.WindowsVersion" />
+  </ItemGroup>
+  <!-- Unpackaged dotnet publish may omit the application's own WinUI resources. -->
+  <Target Name="PublishDesktopXaml" AfterTargets="Publish">
+    <Copy SourceFiles="$(TargetDir)App.xbf;$(TargetDir)$(AssemblyName).pri" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+  </Target>
+</Project>
