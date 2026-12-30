@@ -1,6 +1,6 @@
-# Pictelier 0.3.66.30 R1 — Windows x64 独立构建
+# Pictelier 0.3.66.30 R2 — Windows x64 独立构建
 
-源码以本 Windows 仓库的 `v0.3.66.30-win.1` 为准，包含网页、服务端和桌面程序，不含 Docker 发布工作流。保留根目录 LICENSE、NOTICE 及第三方许可（AGPL-3.0-only）。此目录是 Windows 开发入口；容器部署请见 [Docker / 1Panel 文档](https://github.com/EttijBaqaee/pictelier)。
+源码以本 Windows 仓库的 `v0.3.66.30-win.2` 为准，包含网页、服务端和桌面程序，不含 Docker 发布工作流。保留根目录 LICENSE、NOTICE 及第三方许可（AGPL-3.0-only）。此目录是 Windows 开发入口；容器部署请见 [Docker / 1Panel 文档](https://github.com/EttijBaqaee/pictelier)。
 
 在可写的 Windows x64 短路径操作，使用 PowerShell 7.2+、系统 Framework64 v4 编译器、官方 .NET SDK 10.0.405 win-x64 ZIP、官方 Node 26.15.1 win-x64 ZIP。解压为下例中的 `sdk`、`node`，源码目录为 `src`；不要在程序或源码里建立缓存和发布输出。SDK 归档 SHA512：`0f6f74b00a3a610520f722ae54ef00fdd5039df797eae23f42ed705a0d7d156759ca4aedbf888f5039d60d75e9a547e330e03e3f73a567a06c519fb09237c282`；Node ZIP SHA256：`d2547f11d5f9b9d227c73ae32ce7c47ea9acfdf1fe77421268909c5e0c37de1e`。
 
@@ -38,7 +38,7 @@ pwsh -NoProfile -File .\src\portable\tests\smoke.ps1 -Source .\out\Pictelier -Sc
 
 `tests/smoke.ps1` 在新目录复制 WinUI 源并替换入口和托盘显示，不激活窗口。以退出码及独立目录中 `smoke.txt` 最后一行 `PASS clean shutdown` 为准。用户交互、真实托盘、媒体硬件和跨操作系统行为需要另行人工验收。上游回归见 `scripts/regression`。构建机的 SDK、时间戳、Zip 压缩实现可能影响输出字节；请按交付清单验证对应的成品。
 
-同步回归请用两个隔离的 .30 实例，保留既有的手动同步能力门槛和授权规则：
+编译服务端后运行 `node scripts/regression/maintenance.mjs` 和 `node scripts/regression/sync-r2.mjs`。后者在独立临时目录使用 IPv4/IPv6 回环服务、限速转发器和 529 个合成媒体，覆盖断流、缺失、丢弃、冷却、后台运行、使用码隔离和策略刷新。同步回归请用两个隔离的 .30 实例，保留既有的手动同步能力门槛和授权规则：
 
 - 在被同步端设置 `APP_BASE_PATH=web`、`API_BASE_PATH=a`，验证「访问路径」第七项「同步服务」`SYNCSERVER_BASE_PATH` 留空或填 `/` 均走 `/syncserver`，填 `/s/` 走 `/s/syncserver`，均不继承前两项。
 - 在接收端只填主页（含 `/web/`），不填配对码点「检查连接」，仅显示是否启用。`HEAD /web/` 的同步信息只含协议标志和 `X-Pictelier-Sync-Enabled: yes/no`，不得返回路径或通行证明。
@@ -50,7 +50,7 @@ pwsh -NoProfile -File .\src\portable\tests\smoke.ps1 -Source .\out\Pictelier -Sc
 
 ## Windows 版本与更新包
 
-本次标签为 `v0.3.66.30-win.1`。核心升版后 Windows 修订号从 1 起算，后续桌面修订只提升 `portable/windows-version.txt` 中的修订号，同步修订用户说明并重新构建。标题、更新检查与安装时的版本握手使用同一个内嵌标签；不要事后改动包内标记。跟进新版核心时，同时更新项目、入口程序集、清单、构建校验及测试版本，重新验证数据库兼容和备份恢复。正式发行应始终单调升版，不能用原标签覆盖已有内容。
+本次标签为 `v0.3.66.30-win.2`。核心升版后 Windows 修订号从 1 起算，后续桌面修订只提升 `portable/windows-version.txt` 中的修订号，同步修订用户说明并重新构建。标题、更新检查与安装时的版本握手使用同一个内嵌标签；不要事后改动包内标记。跟进新版核心时，同时更新项目、入口程序集、清单、构建校验及测试版本，重新验证数据库兼容和备份恢复。正式发行应始终单调升版，不能用原标签覆盖已有内容。
 
 ```powershell
 # 只打包干净、从未启动的 build.ps1 输出；请勿使用个人安装目录。

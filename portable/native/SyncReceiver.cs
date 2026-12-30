@@ -81,7 +81,7 @@ internal sealed partial class SyncPage
         pairedControls = Ui.Stack(
             Ui.Card(Ui.Stack(startHost, cooldownNotice,
                 Hint("手动同步不受定时时段限制，不会保存计划或取消定时预约。来源端忙时最多等待 30 分钟。"),
-                Hint("手动同步完成后，同一来源至少间隔 15 分钟才能再次同步。期间到期的定时同步会顺延。"),
+                Hint("手动同步成功、增量保存成功或提交待确认后冷却 15 分钟。失败、中止或丢弃不新增冷却。"),
                 Hint("使用独立同步路径时，请将双方升级至 0.3.66.30 或更高版本。"))),
             Ui.Card(Ui.Stack(schedule, intervalFields, Hint("定时同步只在来源端允许的时段开始。修改计划无需重新配对。"),
                 Hint("来源端有任务时先等待。满 30 分钟、到下一周期或时段结束时跳过本次，以最早者为准。"),
@@ -157,13 +157,16 @@ internal sealed partial class SyncPage
         {
             var entry = next.OfType<JsonObject>().FirstOrDefault(x => x.Num("slot") == i + 1);
             bool timed = entry.Flag("enabled") && Paired(entry);
-            slotButtons[i].Content = Localize.T($"槽位 {i + 1}") + (timed ? " •" : "");
+            bool failed = entry?["latest"].Str("status") == "failed";
+            slotButtons[i].Content = Localize.T($"槽位 {i + 1}") + (timed ? " •" : "") + (failed ? " · " + Localize.T("失败") : "");
+            if (failed) slotButtons[i].Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.IndianRed);
+            else slotButtons[i].ClearValue(Control.ForegroundProperty);
             ToolTipService.SetToolTip(slotButtons[i], Localize.T(timed ? "定时同步已启用" : Paired(entry) ? "已配对" : "尚未配对"));
         }
         // Only a new automatic shutdown supersedes a draft. Do not erase an
         // address or code being entered, or reset fresh edits on every poll.
-        bool shutdown = saved.Flag("channelUnavailable") && (!previous.Flag("channelUnavailable") ||
-            previous.Str("planRevision") != saved.Str("planRevision"));
+        bool shutdown = !saved.Flag("automatic", true) && previous.Flag("automatic", true) ||
+            saved.Flag("channelUnavailable") && (!previous.Flag("channelUnavailable") || previous.Str("planRevision") != saved.Str("planRevision"));
         if (first || reset || (!edited && (planRevision != saved.Str("planRevision") || previous.Str("address") != saved.Str("address") ||
             previous.Flag("enabled") != saved.Flag("enabled") || !JsonNode.DeepEquals(previous?["interval"], saved?["interval"]))))
             SelectSlot(slot);
@@ -195,6 +198,13 @@ internal sealed partial class SyncPage
         if (saved != null && saved.Str("fingerprint").Length > 0)
             lines.Add(Localize.T(reuse ? "来源指纹  " : "原来源指纹  ") + Fingerprint(saved));
         if (saved.Str("sourceVersion") is { Length: > 0 } version) lines.Add(Localize.T("来源端版本：") + version);
+        schedule.IsEnabled = !reuse || saved.Flag("automatic", true);
+        if (!schedule.IsEnabled) lines.Add(Localize.T("被同步端已禁止自动同步，仅允许手动同步"));
+        if (saved?["latest"] is JsonObject latest)
+        {
+            lines.Add(Beijing(Long(latest, "at"), true) + " · " + Trigger(latest) + " · " + Localize.T(latest.Str("message")));
+            lines.Add("Pictelier-Sync/2 · " + latest.Str("id"));
+        }
         slotInfo.Text = string.Join("\n", lines);
         slotInfo.Visibility = Show(lines.Count > 0);
         codeField.Visibility = Show(!reuse);
@@ -216,7 +226,7 @@ internal sealed partial class SyncPage
         planNotice.Text = Localize.T(stale ? "已保存的计划有变化。请先恢复已保存配置，再重新编辑。"
             : changed && !waiting && saved?["reservation"] != null ? "保存新计划将取消原定时预约。" : "");
         planNotice.Visibility = Show(planNotice.Text.Length > 0);
-        savePlanHost.IsEnabled = reuse && !stale && changed && error == null;
+        savePlanHost.IsEnabled = reuse && schedule.IsEnabled && !stale && changed && error == null;
         lines.Clear();
         if (reuse && saved?["schedule"] != null) lines.Add(Localize.T("已保存计划：") + Plan(saved));
         if (reuse && Long(saved, "nextAt") > 0) lines.Add(Localize.T("下次计划：") + Beijing(Long(saved, "nextAt")));
@@ -422,9 +432,9 @@ internal sealed partial class SyncPage
         try
         {
             PaintActivity();
-            page.ChangeView(null, 0, null, true);
             Tick();
-            var result = await app.Api.PostAsync(SyncApi + "start", config, token);
+            // The page token cancels observation, never an accepted server job.
+            var result = await app.Api.PostAsync(SyncApi + "start", config);
             token.ThrowIfCancellationRequested();
             if (result["reservation"] is JsonObject reservation)
             {

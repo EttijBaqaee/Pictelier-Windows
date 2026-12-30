@@ -48,7 +48,7 @@ internal sealed partial class SyncPage
             Ui.Text("签发一次性配对码", 15, true), includeUsers, scopeHint,
             Ui.Text("每日允许定时同步的时段  ·  北京时间（UTC+8）", 14, true),
             Columns(480, Ui.Field("开始时间", openAt), Ui.Field("结束时间", closeAt)), windowHint,
-            Hint("时段可跨午夜，不含结束时刻。接收端可自行调整定时计划。修改授权范围或允许时段需重新发码配对。"),
+            Hint("时段可跨午夜，不含结束时刻。更改作品范围需重新配对，时段与自动同步权限可单独修改。"),
             Hint("配对后，接收端可随时手动同步授权范围内的作品，不受上述时段限制。请只向可信的接收端发码。"),
             Hint("配对码区分大小写，30 秒内仅可使用一次。重新生成会使旧码失效。"), issue)));
         issueForm.Visibility = Visibility.Collapsed;
@@ -118,17 +118,56 @@ internal sealed partial class SyncPage
         if (list.Count == 0) grantRows.Children.Add(Ui.Card(Hint("暂无同步授权。")));
         foreach (var grant in list.OfType<JsonObject>())
         {
-            // The grant fixes scope and allowed hours, not the receiver's current cadence.
+            // Scope is immutable. The source can update hours independently of receiver cadence.
             var details = Ui.Stack(Ui.Text(Localize.T($"槽位 {grant.Num("slot")}") + "  ·  " + Localize.T(Scope(grant)), 14, true),
                 Hint(Plan(grant, windowOnly: true)), Hint(Localize.T("接收端指纹  ") + Fingerprint(grant)));
             if (grant.Str("receiverVersion") is { Length: > 0 } version) details.Children.Add(Hint(Localize.T("接收端版本：") + version));
             var last = Long(grant, "lastUsedAt");
             details.Children.Add(Hint(Localize.T("授权时间：") + Beijing(Long(grant, "issuedAt")) + "\n" +
                 (last > 0 ? Localize.T("最近连接：") + Beijing(last) : Localize.T("尚未连接"))));
+            if (enabled)
+            {
+                bool automatic = grant.Flag("automatic", true);
+                details.Children.Add(Hint(automatic ? "允许自动同步" : "被同步端已禁止自动同步，仅允许手动同步"));
+                details.Children.Add(Columns(430,
+                    Command("修改同步时段", token => PolicyAsync(grant, false, token)),
+                    Command(automatic ? "不允许自动同步" : "允许自动同步", token => PolicyAsync(grant, true, token))));
+            }
             details.Children.Add(Command("撤销授权", token => RevokeAsync(grant.Str("id"), grant, token)));
             grantRows.Children.Add(Ui.Card(details));
         }
     }
+
+    private Task PolicyAsync(JsonObject grant, bool toggle, CancellationToken token) => WriteSourceAsync(async () =>
+    {
+        bool automatic = grant.Flag("automatic", true);
+        var window = grant.Obj("schedule").Obj("window");
+        var start = window.Str("start");
+        var end = window.Str("end");
+        if (toggle)
+        {
+            if (!await app.ConfirmAsync(automatic ? "不允许自动同步" : "允许自动同步",
+                "关闭会取消自动预约，保留手动同步和当前传输。恢复允许后，接收端需自行重新开启计划。")) return;
+            automatic = !automatic;
+        }
+        else
+        {
+            var from = ClockPicker(0); var to = ClockPicker(0);
+            from.Time = TimeSpan.ParseExact(start, @"hh\:mm", CultureInfo.InvariantCulture);
+            to.Time = TimeSpan.ParseExact(end, @"hh\:mm", CultureInfo.InvariantCulture);
+            var dialog = new ContentDialog { Title = Localize.T("修改同步时段"), PrimaryButtonText = Localize.T("保存"), CloseButtonText = Localize.T("取消"),
+                Content = Ui.Stack(Hint("UTC+8 · 仅限定时同步，1 分钟至 12 小时，可跨午夜。"), Ui.Field("开始时间", from), Ui.Field("结束时间", to)) };
+            void Validate() => dialog.IsPrimaryButtonEnabled = ((int)(to.Time - from.Time).TotalMinutes + 1440) % 1440 is > 0 and <= 720;
+            from.TimeChanged += (_, _) => Validate(); to.TimeChanged += (_, _) => Validate(); Validate();
+            if (await app.ShowDialogAsync(dialog) != ContentDialogResult.Primary) return;
+            start = from.Time.ToString(@"hh\:mm", CultureInfo.InvariantCulture);
+            end = to.Time.ToString(@"hh\:mm", CultureInfo.InvariantCulture);
+        }
+        token.ThrowIfCancellationRequested();
+        await app.Api.PostAsync(SyncApi + "policy", new { id = grant.Str("id"), revision = grant.Num("revision"),
+            schedule = new { window = new { start, end } }, automatic }, token);
+        if (!token.IsCancellationRequested) app.Notify("已更新同步策略");
+    }, token);
 
     private void SetPending(JsonObject? pending, long deadline)
     {

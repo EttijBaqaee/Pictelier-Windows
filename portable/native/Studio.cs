@@ -230,9 +230,15 @@ internal sealed partial class Studio : Window
         int ticket=generation;var token=Api.Session;
         var result=(await Api.GetAsync("/api/auth/status")).AsObject();
         if(ticket!=generation||token!=Api.Session&&Api.Session.Length>0)return;
+        var previousJob=Auth.Obj("maintenance");
         bool signedIn=IsAdmin;AcceptDesktopAuth(result);
         if(signedIn&&!IsAdmin){DropWorkspace();Navigate("login");}
-        if(connected)status.Text=Localize.T(Auth.Obj("maintenance").Flag("active")?"正在维护":Auth.Flag("submissionsPaused")?"暂停接单":OnlineStatus);
+        if(connected){
+            var job=Auth.Obj("maintenance");
+            if(signedIn && IsAdmin && job.Str("operation")=="instance_sync_receive" && job.Str("phase")=="completed" &&
+                (previousJob.Flag("active")||previousJob.Str("syncId")!=job.Str("syncId"))) RefreshGallery();
+            status.Text=Auth.Flag("syncActive") ? U("后台同步","Syncing")+$" · {job.Num("progressPercent")}%" : Localize.T(job.Flag("active")?"正在维护":Auth.Flag("submissionsPaused")?"暂停接单":OnlineStatus);
+        }
     }
     public async Task RefreshPrefsAsync(){
         Prefs=(await Api.GetAsync("/api/runtime-preferences")).AsObject();

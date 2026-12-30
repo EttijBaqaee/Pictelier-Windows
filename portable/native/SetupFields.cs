@@ -172,8 +172,9 @@ internal sealed partial class SetupForm
     {
         var host = Register("HOST", new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch }, "监听地址");
         host.Items.Add(Localize.T("仅本机 · 127.0.0.1"));
-        host.Items.Add(Localize.T("所有网卡 · 0.0.0.0"));
-        host.SelectedIndex = Initial<string>("HOST") switch { "127.0.0.1" => 0, "0.0.0.0" => 1, _ => throw new InvalidDataException() };
+        host.Items.Add(Localize.T("IPv4 所有网卡 · 0.0.0.0"));
+        host.Items.Add(Localize.T("IPv4 / IPv6 双栈 · ::"));
+        host.SelectedIndex = Initial<string>("HOST") switch { "127.0.0.1" => 0, "0.0.0.0" => 1, "::" => 2, _ => throw new InvalidDataException() };
         host.SelectionChanged += (_, _) => { if (ready) { RefreshPreviews(); Changed(); } };
         var web=Switch("WEB_ENABLED", "开启网页服务", "关闭后释放网页端口，WinUI 仍可独立使用。网页、入站同步和公网参考图将不可用，原端口与路径设置保留。");
         ((ToggleSwitch)inputs["WEB_ENABLED"]).Toggled+=(_,_)=>{if(ready)RefreshPreviews();};
@@ -209,7 +210,7 @@ internal sealed partial class SetupForm
         foreach (var (key, preview) in previews) preview.Text = SetupRules.Preview(key, Value(key), home);
         bool web=((ToggleSwitch)inputs["WEB_ENABLED"]).IsOn;
         inputs["HOST"].IsEnabled=inputs["APP_PORT"].IsEnabled=web;
-        exposed.IsOpen = web && ((ComboBox)inputs["HOST"]).SelectedIndex == 1;
+        exposed.IsOpen = web && ((ComboBox)inputs["HOST"]).SelectedIndex > 0;
         local.Text = !web ? "仅桌面 · 网页已关闭" : SetupRules.Numbers["APP_PORT"].Accepts(Value("APP_PORT"), out var port)
             ? $"本机网页地址  http://127.0.0.1:{port}{previews["APP_BASE_PATH"].Text}" : "请填写有效端口。";
     }

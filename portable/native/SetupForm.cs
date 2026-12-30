@@ -177,7 +177,7 @@ internal sealed partial class SetupForm(Studio app, JsonObject state, Cancellati
             status.Text = choosingAccount ? "第 1 步 / 共 2 步" : "第 2 步 / 共 2 步";
             intro.Text = choosingAccount ? R("设置本次使用的管理员密码，选择新建或恢复，然后单独保存新恢复码。", "Set your admin password, choose a new or existing workspace and save the new recovery code separately.")
                 : Restoring ? R("请选择已停机备份的原数据目录副本。请核对网页开关和监听地址，避免意外对外开放。", "Choose a complete offline copy of your data directory. Check Web access and the listening address before starting.")
-                : "网页服务默认监听所有网卡的 8787 端口。仅在此电脑使用时，请选择「仅本机」。";
+                : R("默认监听所有 IPv4 网卡的 8787 端口。双栈也会开放 IPv6，请核对防火墙。限本机使用请选择「仅本机」。", "Default: port 8787 on all IPv4 interfaces. Dual stack also exposes IPv6; review your firewall. Choose Local only for this PC.");
         }
         else
         {

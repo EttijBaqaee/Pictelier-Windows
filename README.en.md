@@ -1,10 +1,10 @@
-# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> Pictelier for Windows · 0.3.66.30 R1
+# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> Pictelier for Windows · 0.3.66.30 R2
 
 [![简体中文](https://img.shields.io/badge/简体中文-Readme-lightgrey)](README.md) [![English](https://img.shields.io/badge/English-Current-blue)](README.en.md)
 
 Pictelier is a portable AI image and video studio for Windows. Create and edit in a native WinUI 3 workspace, keep your gallery and task history on your own computer, and optionally open the same gallery to phones and other devices through the bundled web service.
 
-**[Download Windows x64](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.30-win.1/Pictelier-0.3.66.30-Windows-x64.zip)** · [Latest release](https://github.com/EttijBaqaee/Pictelier-Windows/releases/latest) · [Full guide (Chinese)](portable/使用说明.txt) · [Docker / 1Panel edition](https://github.com/EttijBaqaee/pictelier)
+**[Download Windows x64](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.30-win.2/Pictelier-0.3.66.30-Windows-x64.zip)** · [Latest release](https://github.com/EttijBaqaee/Pictelier-Windows/releases/latest) · [Full guide (Chinese)](portable/使用说明.txt) · [Docker / 1Panel edition](https://github.com/EttijBaqaee/pictelier)
 
 > Choose the **Windows-x64** ZIP, not GitHub's automatic source archives. No separate Docker, Node.js or WebView2 installation is needed. No models, provider credentials or credits are included. Generation requests go to the provider you configure and may incur charges.
 
@@ -17,7 +17,12 @@ Pictelier is a portable AI image and video studio for Windows. Create and edit i
 
 Pictelier supports multiple provider protocols, masks and markup, reusable tasks, archives, access codes, backups and cross-instance sync. Model capabilities vary. Use HTTP only on trusted networks. Set up HTTPS and access controls before exposing the web service externally.
 
-## What's new in 0.3.66.30 R1
+## What's new in 0.3.66.30 R2
+
+- **Background sync:** switching pages or closing the browser does not stop a transfer. Submissions and dispatch pause; drafts and manual pauses survive. Access-code users can sign in and out, search, view and download their works, without sync details or controls. Stopping requires administrator confirmation.
+- **Connection and diagnostics:** independent deadlines, bounded retries and three consecutive missed heartbeats before declaring heartbeat loss. Progress uses actual required bytes and files, with reuse and skips counted separately. Check both admin logs by sync ID for the slot, trigger, failure stage and commit state.
+- **Per-grant hours and automatic sync:** edit either without pairing again. Disabling cancels scheduled reservations only. Existing transfers and manual requests continue. Restoring permission does not restart scheduling.
+- **Optional dual stack:** choose `::` in Portable settings → Service and access for both IPv4 and IPv6. Review firewall rules. IPv4 remains the default. Desktop-only mode still uses a private named pipe with no TCP listener.
 
 > **Update both the source and the receiver to .30.** Keep a valid pairing if the saved URL already points to the source's home page. Otherwise, enter its home URL and pair again with a new code. If you use a proxy, replace the [old sync rule](#sync-nginx).
 
@@ -27,7 +32,7 @@ Pictelier supports multiple provider protocols, masks and markup, reusable tasks
 
 **Check connection confirms only whether sync is enabled, not whether the channel is reachable.** The receiver tests the actual channel immediately after pairing without transferring artwork, and again on each manual or scheduled reconnection. If home verification succeeds but `syncserver` is unreachable, the pairing stays valid. The receiver turns off scheduling and cancels pending waits for that slot. Only the two administrators receive an inbox message, one per side. Reading it, retrying or restarting will not trigger another notice for the same outage between those instances. After fixing the route, try manual sync, then re-enable scheduling if needed. It will not resume automatically.
 
-**Manual and scheduled sync are separate.** Pairing transfers no work and scheduling starts off. Manual sync can run outside the scheduled window and wait up to 30 minutes for a busy source. After a manual transfer ends, the same two instances must wait at least 15 minutes before syncing again. Turning off scheduling does not prevent manual sync. The source controls scope, pauses and revocation.
+**Manual and scheduled sync are separate.** Pairing transfers no work and scheduling starts off. Manual sync can run outside the scheduled window and wait up to 30 minutes for a busy source. A 15-minute cooldown applies after success, partial save or a commit awaiting confirmation, not after failure, cancellation or discard. The source controls scope, pauses and revocation.
 
 <a id="sync-nginx"></a>
 ## Nginx / OpenResty on a Windows sync source
@@ -68,8 +73,8 @@ To recover after reinstalling Windows, work on a copy of a complete offline data
 Get-FileHash .\Pictelier-0.3.66.30-Windows-x64.zip -Algorithm SHA256
 ```
 
-Compare the result with [SHA256SUMS.txt](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.30-win.1/SHA256SUMS.txt). This x64 build is unsigned. The reference environment is Windows 11 24H2. Other desktop Windows versions have not been individually verified. Media playback and codecs depend on system components.
+Compare the result with [SHA256SUMS.txt](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.30-win.2/SHA256SUMS.txt). This x64 build is unsigned. The reference environment is Windows 11 24H2. Other desktop Windows versions have not been individually verified. Media playback and codecs depend on system components.
 
-The [matching source bundle](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.30-win.1/Pictelier-0.3.66.30-Windows-source.zip) comes from `v0.3.66.30-win.1` in this Windows repository. It includes the web app, server, native desktop app, local service manager and updater, but no Docker release workflows.
+The [matching source bundle](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.30-win.2/Pictelier-0.3.66.30-Windows-source.zip) comes from `v0.3.66.30-win.2` in this Windows repository. It includes the web app, server, native desktop app, local service manager and updater, but no Docker release workflows.
 
 Released under [AGPL-3.0-only](LICENSE). See [NOTICE](NOTICE) for upstream attributions and font licenses. Offer corresponding source to network users of modified versions as required by the license. The separate [FFmpeg](https://ffmpeg.org/) executable is LGPLv3+; the program ZIP includes notices, the [source snapshot](https://github.com/FFmpeg/FFmpeg/tree/c9f829d6537c35a5754b54464cc884e3ad4b69ac), [build scripts](https://github.com/FFmpeg-Builds/FFmpeg-Builds/tree/a6222845551dbde93de4ada2df6b9e3b0057830a) and dependency information in `licenses/ffmpeg/`. Other components retain their respective licenses.

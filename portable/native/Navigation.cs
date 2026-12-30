@@ -108,7 +108,7 @@ internal sealed partial class Studio
         var actions=Ui.Row(Ui.Button("便携设置",()=>Navigate("portable")));
         if(WebEnabled)actions.Children.Add(Ui.Button("复制服务地址",CopyAddress));
         var items=Ui.Stack(Ui.Card(Ui.Stack(Ui.Text(config.Str("INSTANCE_NAME"),20,true),Ui.Text(WebEnabled?appUrl:OnlineStatus,14),
-            Ui.Text(!WebEnabled?"桌面客户端独立运行，未监听网页端口。":config.Str("HOST")=="0.0.0.0"?"网页服务已监听所有网卡。其他设备请使用此电脑的 IP 地址替换 127.0.0.1。":"网页服务仅限本机访问。",13,false,true),
+            Ui.Text(!WebEnabled?"桌面客户端独立运行，未监听网页端口。":config.Str("HOST")=="::"?U("网页服务同时监听 IPv4 和 IPv6。IPv6 地址请用方括号包裹。","Web listens on IPv4 and IPv6. Enclose IPv6 addresses in brackets."):config.Str("HOST")=="0.0.0.0"?"网页服务已监听所有网卡。其他设备请使用此电脑的 IP 地址替换 127.0.0.1。":"网页服务仅限本机访问。",13,false,true),
             actions,Ui.Async("退出登录",this,LogoutAsync))));
         return Ui.Page("管理员账户",U("注销不停止网页服务。退出绘坊后再启动需重新登录。","Signing out leaves Web running. Restarting requires a new sign-in."),items,740);
     }

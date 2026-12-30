@@ -1,10 +1,10 @@
-# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> 绘坊 · Pictelier Windows · 0.3.66.30 R1
+# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> 绘坊 · Pictelier Windows · 0.3.66.30 R2
 
 [![简体中文](https://img.shields.io/badge/简体中文-当前页面-blue)](README.md) [![English](https://img.shields.io/badge/English-Readme-lightgrey)](README.en.md)
 
 绘坊 Windows 版是一款可在自己电脑上运行的 AI 图像与视频创作工作台。解压后双击启动，在原生 WinUI 3 界面中创作、编辑和管理作品。任务记录、图片与视频保存在你指定的目录，也可以开启网页服务，让手机和其他设备访问同一座作品墙。
 
-**[下载 Windows x64 便携版](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.30-win.1/Pictelier-0.3.66.30-Windows-x64.zip)** · [最新发布](https://github.com/EttijBaqaee/Pictelier-Windows/releases/latest) · [使用说明](portable/使用说明.txt) · [Docker / 1Panel 版](https://github.com/EttijBaqaee/pictelier)
+**[下载 Windows x64 便携版](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.30-win.2/Pictelier-0.3.66.30-Windows-x64.zip)** · [最新发布](https://github.com/EttijBaqaee/Pictelier-Windows/releases/latest) · [使用说明](portable/使用说明.txt) · [Docker / 1Panel 版](https://github.com/EttijBaqaee/pictelier)
 
 > 下载带有 **Windows-x64** 的 ZIP。GitHub 自动生成的 **Source code** 是源码，不能直接启动。无需另装 Docker、Node.js 或 WebView2。程序不含模型、额度或服务商密钥；生成请求会发送到你配置的服务商，可能产生费用。
 
@@ -21,7 +21,12 @@
 支持多供应商接口、参考图、蒙版和标注、任务复用、收藏与归档、使用码分发、备份合并与跨实例同步。实际生成能力取决于接口和模型。需要在启动服务前调整端口或数据目录时，可先运行 `Settings.exe`。
 
 <a id="changes"></a>
-## 0.3.66.30 R1 更新说明
+## 0.3.66.30 R2 更新说明
+
+- **后台同步**：可收起详情、切换页面或关闭浏览器。双方暂停接单和派发，保留手动暂停与草稿。使用码用户可登录、退出、搜索、浏览和下载自己的作品，不能提交或查看同步详情。停止须管理员确认。
+- **连接和诊断**：主页与通道独立超时、有限重试、连续三次心跳失败才判断失联。按实际待传字节和文件数显示进度，复用、跳过分开统计，提交前不到 100%。对照两端相同编号查看槽位、触发方式、失败阶段与入库结果。
+- **逐条授权**：来源端可修改时段或禁止自动同步，无需重配。禁用只撤销自动预约，不中断当前传输和手动请求；恢复允许不会自动开计划。
+- **双栈可选**：「便携设置 → 服务与访问」可选 `::`，同时监听 IPv4 和 IPv6，注意检查防火墙。默认仍为 IPv4。关闭网页时仍使用私有管道，不监听 TCP 端口。
 
 > **升级同步：被同步端和接收端都要升到 .30。** 旧槽位保存的地址就是被同步端实际主页时，可沿用有效配对；否则改填主页地址，用新码重新配对。用反代的还要替换[旧同步规则](#sync-nginx)。
 
@@ -31,7 +36,7 @@
 
 **「检查连接」只确认是否启用，不保证通道可达。** 首次配对成功后立即检查实际通道，不传作品；每次手动或定时复连也会检查。若主页验证成功但 `syncserver` 不可达，配对仍有效，接收端会关闭该槽位的定时同步并取消等待。仅双方管理员各收到一封站内信，同一对实例的同一次故障不会因已读、重试或重启重复通知。修复后先试手动同步，再按需自行重开定时；定时不会自动恢复。
 
-**手动与定时同步分开。** 配对不传作品，定时默认关闭。手动同步不受定时时段限制，来源忙时最多等待 30 分钟，结束后同一对实例至少间隔 15 分钟才能再次同步。关闭定时不阻止手动同步；作品范围、暂停和撤销仍由被同步端控制。详见[使用说明](portable/使用说明.txt)。
+**手动与定时同步分开。** 配对不传作品，定时默认关闭。手动同步不受定时时段限制，来源忙时最多等待 30 分钟。手动成功、增量保存成功或提交待确认后冷却 15 分钟；失败、中止或丢弃不新增冷却。详见[使用说明](portable/使用说明.txt)。
 
 <a id="access"></a>
 ## 网页与托盘
@@ -83,7 +88,7 @@ HTTP 本身不加密。只在可信网络开放服务；对外访问请配置 HT
 <a id="verify"></a>
 ## 下载校验与系统要求
 
-在下载目录的 PowerShell 中运行以下命令，与 [SHA256SUMS.txt](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.30-win.1/SHA256SUMS.txt) 的同名条目核对：
+在下载目录的 PowerShell 中运行以下命令，与 [SHA256SUMS.txt](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.30-win.2/SHA256SUMS.txt) 的同名条目核对：
 
 ```powershell
 Get-FileHash .\Pictelier-0.3.66.30-Windows-x64.zip -Algorithm SHA256
@@ -94,7 +99,7 @@ Get-FileHash .\Pictelier-0.3.66.30-Windows-x64.zip -Algorithm SHA256
 <a id="source"></a>
 ## 构建与许可
 
-- [0.3.66.30 R1 配套源码包](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.30-win.1/Pictelier-0.3.66.30-Windows-source.zip) · [Windows 发行记录](https://github.com/EttijBaqaee/Pictelier-Windows/releases)
-- 配套源码包从本 Windows 仓库的 `v0.3.66.30-win.1` 制作，包含网页、服务端、原生桌面、本地服务管理和更新器，不含 Docker 发布工作流。
+- [0.3.66.30 R2 配套源码包](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.30-win.2/Pictelier-0.3.66.30-Windows-source.zip) · [Windows 发行记录](https://github.com/EttijBaqaee/Pictelier-Windows/releases)
+- 配套源码包从本 Windows 仓库的 `v0.3.66.30-win.2` 制作，包含网页、服务端、原生桌面、本地服务管理和更新器，不含 Docker 发布工作流。
 - 采用 [AGPL-3.0-only](LICENSE)。原始 MIT 许可、作者和字体归属见 [NOTICE](NOTICE)。如通过网络向用户提供修改版，请按许可向用户提供该版本的对应源码。
 - 视频封面使用独立的 [FFmpeg](https://ffmpeg.org/)（LGPLv3+）。程序包 `licenses/ffmpeg/` 提供许可、源码快照、构建脚本及依赖来源：[对应源码](https://github.com/FFmpeg/FFmpeg/tree/c9f829d6537c35a5754b54464cc884e3ad4b69ac) · [构建配方](https://github.com/FFmpeg-Builds/FFmpeg-Builds/tree/a6222845551dbde93de4ada2df6b9e3b0057830a)。其他组件按各自许可证分发。

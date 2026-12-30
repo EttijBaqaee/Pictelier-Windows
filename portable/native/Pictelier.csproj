@@ -24,6 +24,9 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <Version>0.3.66.30</Version>
+    <!-- The embedded Windows release tag is authoritative. Keep apphost resources
+         identical when building from a checkout or the matching source ZIP. -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>Pictelier 绘坊</Product>
     <Description>Pictelier 绘坊 · Windows 桌面版</Description>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>

@@ -69,7 +69,7 @@ async function portCheck(c) {
   await new Promise((resolve,reject) => {
     const socket = net.createServer()
     socket.once('error',()=>reject(Object.assign(Error(`APP_PORT ${c.APP_PORT} 已占用或不允许监听，请换一个端口。`),{safe:true,status:409})))
-    socket.listen({host:c.HOST,port:c.APP_PORT,exclusive:true},()=>socket.close(resolve))
+    socket.listen({host:c.HOST,port:c.APP_PORT,exclusive:true,ipv6Only:false},()=>socket.close(resolve))
   })
 }
 const busyText = '仍有排队、处理、上传、下载或维护任务。请先暂停接单，待任务结束后重试。'

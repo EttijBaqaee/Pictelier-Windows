@@ -56,7 +56,39 @@ function pipeRequest([pipe,token],path,auth,expected=200){
     }).on('error',reject)
   })
 }
-function copy(name){const dir=path.join(work,name);fs.cpSync(base,dir,{recursive:true});return dir}
+// Link only immutable payloads between disposable copies, never to the release.
+const templates=path.join(work,'payload')
+function copy(name){
+  const dir=path.join(work,name)
+  fs.cpSync(base,dir,{recursive:true,filter(file){
+    const rel=path.relative(base,file)
+    if(!/^(?:licenses[\\/]|core[\\/](?:desktop[\\/]|node\.exe$|ffmpeg\.exe$))/.test(rel)||!fs.statSync(file).isFile())return true
+    const isolated=path.join(templates,rel)
+    if(!fs.existsSync(isolated)){
+      fs.mkdirSync(path.dirname(isolated),{recursive:true});fs.copyFileSync(file,isolated,fs.constants.COPYFILE_EXCL)
+    }
+    fs.linkSync(isolated,path.join(dir,rel));return false
+  }})
+  return dir
+}
+async function dualStack(){
+  const peers=new Set()
+  // A short-lived TCP probe only. Never serve HTTP, credentials or files on a wildcard.
+  const probe=net.createServer({pauseOnConnect:true},socket=>{
+    if(['::1','::ffff:127.0.0.1'].includes(socket.remoteAddress))peers.add(socket.remoteAddress)
+    socket.destroy()
+  })
+  probe.listen({host:'::',port:0,exclusive:true,ipv6Only:false})
+  await once(probe,'listening')
+  try {
+    for(const host of [local,'::1']){
+      const socket=net.connect({host,port:probe.address().port,signal:AbortSignal.timeout(3000)})
+      await once(socket,'close')
+    }
+    assert.equal(peers.size,2)
+  }finally{await new Promise(resolve=>probe.close(resolve))}
+  console.log('PASS IPv4-mapped loopback and IPv6 loopback on one dual-stack TCP port')
+}
 function launch(dir,mode='boot') {
   const core=path.join(dir,'core'), p=spawn(path.join(core,'node.exe'),['portable/manager.mjs'],{
     cwd:core,stdio:['pipe','pipe','pipe'],windowsHide:true,env:{SystemRoot:process.env.SystemRoot,WINDIR:process.env.WINDIR,
@@ -191,6 +223,7 @@ async function checkExitDuringUpload(instance,panel,api,auth,png) {
   } finally {upload.destroy()}
 }
 const main=async()=>{
+  await dualStack()
   let dir=copy('绘坊 A');const img=await media(dir)
   console.log('PASS bundled Sharp + FFmpeg via application poster generator, Chinese path')
   let a=launch(dir),panel=await a.panel(''),view=await read(panel)

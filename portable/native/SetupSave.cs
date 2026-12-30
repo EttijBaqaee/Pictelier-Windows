@@ -43,8 +43,8 @@ internal sealed partial class SetupForm
                     config[key] = box.Text;
                     break;
                 case ComboBox host when key == "HOST":
-                    if (host.SelectedIndex is not (0 or 1)) return Invalid(key, "请选择监听地址。");
-                    config[key] = host.SelectedIndex == 0 ? "127.0.0.1" : "0.0.0.0";
+                    if (host.SelectedIndex is not (0 or 1 or 2)) return Invalid(key, "请选择监听地址。");
+                    config[key] = host.SelectedIndex switch { 0 => "127.0.0.1", 1 => "0.0.0.0", _ => "::" };
                     break;
                 case ToggleSwitch toggle:
                     if (key == "ALLOW_SYNC_SOURCE") config[key] = toggle.IsOn ? "yes" : "no";

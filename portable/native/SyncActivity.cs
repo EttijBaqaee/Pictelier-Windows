@@ -58,6 +58,9 @@ internal sealed partial class SyncPage
         !maintenance.Flag("saving") && !maintenance.Flag("stopping") && maintenance.Str("jobId").Length != 0 &&
         maintenance.Str("syncId").Length != 0 && stopRequestedFor != maintenance.Str("syncId");
 
+    private static string Trigger(JsonObject info) => Localize.T(info.Str("trigger") switch {
+        "manual" => "手动同步", "manual-wait" => "手动等待", "reserved" => "自动预约", _ => "定时同步" });
+
     private void PaintActivity()
     {
         UpdateEnabled();
@@ -71,7 +74,9 @@ internal sealed partial class SyncPage
         receiveActions.Visibility = Show(Receiving);
         sendActions.Visibility = Show(Sending);
         syncNumber.Visibility = Show((sync || last) && maintenance.Str("syncId").Length > 0);
-        syncNumber.Text = "Pictelier-Sync/2  ·  " + maintenance.Str("syncId");
+        var info = maintenance.Obj("sync");
+        var label = info.Num("slot") > 0 ? Localize.T($"槽位 {info.Num("slot")}") + " · " + Trigger(info) + " · " + info.Str("peer") + "\n" : "";
+        syncNumber.Text = label + "Pictelier-Sync/2  ·  " + maintenance.Str("syncId");
         activityDetails.Visibility = Show(Active);
         if (!Active)
         {
@@ -84,9 +89,14 @@ internal sealed partial class SyncPage
         activityTitle.Text = (Receiving ? "正在接收作品" : Sending ? "正在发送作品" : "正在维护") + $"  ·  {percent}%";
         activityMessage.Text = maintenance.Str("message", "等待维护操作完成…");
         var lines = new List<string>();
-        if (sync) lines.Add(Scope(maintenance) + "。双方已暂停接单和派发，结束后自动恢复。");
+        if (sync) lines.Add(Localize.T(Scope(maintenance)) + " · " + Localize.T("后台同步中，切换页面不会停止。原有手动暂停状态将保留。"));
         else lines.Add("维护期间暂时无法修改配对和启动同步。已预约的同步仍可撤销。");
-        lines.Add(maintenance.Str("phase") == "preparing"
+        if (sync && info["plan"] is JsonObject plan)
+        {
+            lines.Add($"{Localize.T("需传输")}  {info.Num("files")}/{plan.Num("neededFiles")}  ·  {SizeText(Long(info,"bytes"))} / {SizeText(Long(plan,"neededBytes"))}");
+            lines.Add($"{Localize.T("清单")} {plan.Num("allFiles")} · {Localize.T("复用")} {plan.Num("reusedFiles")} · {Localize.T("跳过")} {plan.Num("skippedFiles")}");
+        }
+        else if (!sync || maintenance.Str("phase") == "preparing") lines.Add(maintenance.Str("phase") == "preparing"
             ? $"正在执行 {maintenance.Num("waitingRunningTasks")} 个任务，排队 {maintenance.Num("waitingPendingTasks")} 个。"
             : $"已处理 {maintenance.Num("processedFiles")}/{maintenance.Num("totalFiles")} 个文件  ·  " +
               $"{SizeText(Long(maintenance, "processedBytes"))} / {SizeText(Long(maintenance, "totalBytes"))}");

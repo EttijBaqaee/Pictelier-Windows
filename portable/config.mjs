@@ -72,7 +72,7 @@ function check(cfg,locked=false) {
     const route = [start,name].filter(Boolean).join('/')
     if (page===route || page.startsWith(route+'/')) fail(`APP_BASE_PATH 不能与 ${key}_BASE_PATH 下的 ${name} 路由重叠。`)
   }
-  if (!['127.0.0.1','0.0.0.0'].includes(cfg.HOST) || !['yes','no'].includes(cfg.ALLOW_SYNC_SOURCE)) fail('HOST 或 ALLOW_SYNC_SOURCE 无效。')
+  if (!['127.0.0.1','0.0.0.0','::'].includes(cfg.HOST) || !['yes','no'].includes(cfg.ALLOW_SYNC_SOURCE)) fail('HOST 或 ALLOW_SYNC_SOURCE 无效。')
   checkDirectory(cfg.APP_DATA_DIR)
   if (cfg.TRUSTED_PROXIES) for (const item of cfg.TRUSTED_PROXIES.split(',')) {
     const [ip,bits,...extra] = item.trim().split('/')

@@ -32,6 +32,7 @@ internal sealed partial class SyncPage
             {
                 "channel-source" => "接收端已通过主页验证，但无法访问本机同步服务。接收端已自动关闭此槽位的定时同步。请检查本机同步路径和反向代理。",
                 "channel-receiver" => ChannelWarning,
+                "policy" => "来源端已修改同步策略，请查看该槽位的允许时段和自动同步权限。",
                 "grant" => "来源端已停用或撤销此配对授权，已暂停此槽位。请核对来源端配置，重新发码并配对。",
                 "source-disabled" => "来源端已关闭同步功能。授权和定时计划保留，重新启用后可重试。",
                 "paused" => "来源端已暂停被同步。授权保留，恢复后可手动重试或等待下次定时同步。",
