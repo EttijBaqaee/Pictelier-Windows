@@ -34,23 +34,25 @@ Pictelier supports multiple provider protocols, masks and markup, reusable tasks
 
 **Skip this section for direct LAN connections.** If A receives work from B, change only B's proxy. For a container source see [Docker / 1Panel setup](https://github.com/EttijBaqaee/pictelier/blob/main/README.en.md#sync-nginx).
 
+> **Check connection succeeds but pairing reports “Sync channel unavailable”?** Check B's **home location** first. The check only sends `HEAD` to the home URL. Pairing and reconnection must upgrade the connection at that same URL before the receiver can use `syncserver`. A can stay in **Desktop only · Web off** mode if it only receives works.
+
 | B's home prefix | B's sync prefix | Enter on A | Transfer path on B |
 | --- | --- | --- | --- |
 | blank | blank | `https://image.example.com/` | `/syncserver` |
 | `pictelier` | `pictelier` | `https://image.example.com/pictelier/` | `/pictelier/syncserver` |
 | `web` | `/s/` | `https://image.example.com/web/` | `/s/syncserver` |
 
-1. **One block with a shared prefix:** set both fields to `pictelier` and edit the existing `location ^~ /pictelier/` to proxy both paths. With separate prefixes, keep the home proxy and use the [example](deploy/nginx-sync.conf.example) to replace the old sync-only block, matching the actual transfer path (e.g. `location = /s/syncserver`). Leave the regular `/api` rule alone.
-2. Allow `HEAD` on the home page. **Both home verification and channel transfers** need the custom `Upgrade: pictelier-sync-v2` forwarded as shown below, not a hard-coded `websocket`. Set `proxy_pass` to the service address and port without a trailing slash. Limit sync to trusted LAN receivers, preserve the real client IP and trust only the actual proxy addresses.
+1. **Start with the home location.** For the `pictelier` home prefix, edit `location ^~ /pictelier/`, not the redirect at `location = /pictelier`. Allow `HEAD` and keep `proxy_http_version 1.1;`. **Replace** `proxy_set_header Connection "";` with these two lines. Do not keep the old directive or add duplicates:
 
    ```nginx
-   proxy_http_version 1.1;
    proxy_set_header Connection $http_connection;
    proxy_set_header Upgrade $http_upgrade;
-   proxy_set_header X-Pictelier-Sync $http_x_pictelier_sync;
    ```
 
-3. Run `nginx -t`, then `nginx -s reload` if the test passes. Select **Check connection** on A, then try pairing or syncing. The home check (e.g. `HEAD /web/`) exposes only a protocol marker and `X-Pictelier-Sync-Enabled: yes/no` for sync, never the path. **An Nginx-style 404 page is expected when opening `/syncserver` directly.** Only a valid pass lets the receiver read channel status or upgrade the connection for transfers.
+2. **Check the transfer path.** If one location covers both paths or a separate channel already forwards upgrades correctly, only the home location needs fixing. Otherwise, use the [example](deploy/nginx-sync.conf.example) for the actual channel (e.g. `location = /s/syncserver`). Both locations must preserve `X-Pictelier-Sync` and forward `Upgrade: pictelier-sync-v2`, not a hard-coded `websocket`. Do not add a trailing slash to `proxy_pass` or change API and static asset rules. Limit sync to trusted LAN receivers, preserve the real client IP and trust only the actual proxies.
+3. **Check and reload the proxy.** Run `nginx -t`, then `nginx -s reload` if the check passes. On A, enter only B's home URL. For a new pairing, generate a fresh code on B and use it within 30 seconds. For a valid existing pairing, try manual sync instead.
+
+If pairing was saved but the sync service is unreachable, home verification succeeded. **Keep the pairing** and check the transfer path and upgrade headers. After fixing the route, try manual sync and re-enable scheduling if needed. Opening the channel directly in a browser normally returns an Nginx-style `404`.
 
 ## Upgrade, backup and recovery
 

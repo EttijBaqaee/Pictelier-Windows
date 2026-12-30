@@ -51,23 +51,25 @@ HTTP 本身不加密。只在可信网络开放服务；对外访问请配置 HT
 
 **内网直连跳过本节。** A 从 B 接收作品，只改 B 的反代。B 是容器时见 [Docker / 1Panel 配置](https://github.com/EttijBaqaee/pictelier#sync-nginx)。
 
+> **「检查连接」成功，配对却提示「来源不支持专用加密通道」？** 先查 B 的**主页**反代。检查连接只向主页发 `HEAD`，配对和复连还要在同一主页升级连接，验证通过后才访问 `syncserver`。A 仅接收时可以保持「仅桌面 · 网页已关闭」，无需为此开启网页服务。
+
 | B 的主页前缀 | B 的同步服务前缀 | A 只填这个主页 | B 的传输路径 |
 | --- | --- | --- | --- |
 | 留空 | 留空 | `https://image.example.com/` | `/syncserver` |
 | `pictelier` | `pictelier` | `https://image.example.com/pictelier/` | `/pictelier/syncserver` |
 | `web` | `/s/` | `https://image.example.com/web/` | `/s/syncserver` |
 
-1. **同前缀最简单**：例如两项都填 `pictelier`，只改现有的 `location ^~ /pictelier/`，让它同时代理主页和传输路径。前缀不同时，保留主页反代，按[配置示例](deploy/nginx-sync.conf.example)替换旧同步专用块，匹配实际传输路径（如 `location = /s/syncserver`）。不改普通 `/api`。
-2. 主页允许 `HEAD`。**主页验证和通道传输都要**透传自定义 `Upgrade: pictelier-sync-v2`，不要写死为 `websocket`。`proxy_pass` 指向绘坊实际地址和端口，末尾不加 `/`。仅允许可信内网接收端同步；保留真实客户端 IP，「受信任的代理」只填实际代理地址。
+1. **先改主页。** 例如主页前缀为 `pictelier`，改 `location ^~ /pictelier/`，不是补斜杠的 `location = /pictelier`。允许 `HEAD`，保留 `proxy_http_version 1.1;`。把 `proxy_set_header Connection "";` **替换**为下面两行，不要保留旧行或重复添加：
 
    ```nginx
-   proxy_http_version 1.1;
    proxy_set_header Connection $http_connection;
    proxy_set_header Upgrade $http_upgrade;
-   proxy_set_header X-Pictelier-Sync $http_x_pictelier_sync;
    ```
 
-3. `nginx -t` 通过后执行 `nginx -s reload`，在 A 点「检查连接」，再配对或同步。检查请求发往主页（如 `HEAD /web/`），同步信息只有协议标志和 `X-Pictelier-Sync-Enabled: yes/no`，不含路径。**直接打开 `/syncserver` 显示 Nginx 风格的 404 页是正常的**：只有持有效通行证明才能读取通道状态或升级传输。
+2. **核对传输路径。** 如果同一个 `location` 覆盖两条路径，或独立通道已正确透传升级，只改主页即可。否则按[配置示例](deploy/nginx-sync.conf.example)代理实际通道（如 `location = /s/syncserver`）。两处都要保留 `X-Pictelier-Sync`，透传 `Upgrade: pictelier-sync-v2`，不能写死 `websocket`。`proxy_pass` 末尾不加 `/`。不改普通 `/api` 和静态资源规则。只允许可信内网接收端同步；保留真实客户端 IP，「受信任的代理」只填实际代理地址。
+3. **检查并重载反代。** `nginx -t` 通过后执行 `nginx -s reload`。A 仍只填 B 的主页地址。未配对时用 B 新生成的码在 30 秒内配对；已有有效配对时直接试手动同步。
+
+若提示「配对已保存，但无法访问同步服务」，说明主页验证已通过。**保留配对**，检查实际通道路径和升级头。修好后先手动同步，再按需重开定时。直接用浏览器打开通道返回 Nginx 风格的 `404` 属正常现象。
 
 <a id="recovery"></a>
 ## 升级与恢复
