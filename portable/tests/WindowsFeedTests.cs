@@ -71,6 +71,17 @@ internal static class WindowsFeedTests
     internal static async Task RunAsync()
     {
         Check(File.Exists(Path.Combine(Service.Home, ".test-only")), "isolated QA directory required");
+        using (var upgrade = List(Item(WindowsBuild.Tag), Item("v0.3.66.28-win.2", draft: true)))
+        {
+            foreach (string previous in new[] { "v0.3.66.28-win.1", "v0.3.66.28-win.2", "v0.3.66.29-win.1" })
+            {
+                var offer = await upgrade.LatestAsync(previous, false, default);
+                Check(offer != null && offer.Tag == WindowsBuild.Tag && offer.Core == WindowsBuild.Core &&
+                    offer.Revision == WindowsBuild.Revision && offer.Download.AbsoluteUri ==
+                    $"{Prefix}{WindowsBuild.Tag}/Pictelier-{WindowsBuild.Core}-Windows-x64.zip", "upgrade from " + previous);
+            }
+            Check(await upgrade.LatestAsync(WindowsBuild.Tag, false, default) is null, "current build must not offer itself");
+        }
         using var list = List(Item("v0.3.66.29-win.1", preview: true), Item("v0.3.66.28-win.2"),
             Item("v0.3.66.27-win.200"), Item("v1.0.0.0-win.1", draft: true), Item("v0.3.90.29"), Item("v0.3.66.29-win.02"),
             Item("v0.3.66.29-win.2-beta"), Item(Next), Item("v0.3.66.28-win.9"), Item(Current));

@@ -38,7 +38,8 @@ internal static class SetupRules
         ["API_BASE_PATH"] = ("接口", "api/"),
         ["MEDIA_BASE_PATH"] = ("媒体文件", "media/"),
         ["REFERENCE_BASE_PATH"] = ("公网参考图", "references/"),
-        ["HEALTH_BASE_PATH"] = ("健康检查", "health")
+        ["HEALTH_BASE_PATH"] = ("健康检查", "health"),
+        ["SYNCSERVER_BASE_PATH"] = ("同步服务", "syncserver")
     };
 
     internal static string Preview(string key, string value, string home)

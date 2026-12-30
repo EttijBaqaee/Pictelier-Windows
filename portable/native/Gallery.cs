@@ -26,7 +26,7 @@ internal sealed partial class Gallery : UserControl
     private readonly Border batchBar;
     private readonly Button cleanup, clearTags;
     private readonly TextBlock totalText = Ui.Text("", 13, false, true);
-    private readonly TextBlock privacyText = Ui.Text("隐私提醒：作品和提示词可能同步到其他实例。建议生成后立即下载，确认保存成功后再删除任务。", 13);
+    private readonly TextBlock privacyText = Ui.Text("隐私提醒：管理员授权后，其他实例可随时手动同步你的作品、提示词和参考图，不受定时时段限制。建议及时下载，确认保存成功后再删除任务。", 13);
     private readonly TextBlock state = Ui.Text("", 13);
     private readonly ProgressBar loading = new() { IsIndeterminate = true, Height = 3, Visibility = Visibility.Collapsed };
     private readonly StackPanel empty;
@@ -117,7 +117,7 @@ internal sealed partial class Gallery : UserControl
         var body = Ui.Stack(top, pager, loading, empty, wall, bottomPager);
         body.Margin = new Thickness(18, 12, 18, 20);
         body.MaxWidth = 1760;
-        scroll.Content = body;
+        scroll.Content = Ui.ScrollBody(body);
         scroll.ViewChanged += (_, _) => LoadVisible();
         wall.SizeChanged += (_, e) => { LayoutWall(e.NewSize.Width); LoadVisible(); };
         batchBar = Ui.Card(selection);

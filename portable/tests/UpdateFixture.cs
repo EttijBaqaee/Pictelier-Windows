@@ -7,12 +7,12 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
-[assembly: AssemblyVersion("0.3.66.28")]
-[assembly: AssemblyFileVersion("0.3.66.28")]
+[assembly: AssemblyVersion("0.3.66.30")]
+[assembly: AssemblyFileVersion("0.3.66.30")]
 
 namespace Pictelier.Update {
     internal static class UpdateFixture {
-        private const string Old="v0.3.66.28-win.2", Next="v0.3.66.28-win.3";
+        private const string Old="v0.3.66.29-win.1", Next="v0.3.66.30-win.1";
         private static readonly string Self=Assembly.GetExecutingAssembly().Location;
         private static readonly string[] Parts={"core/portable/Updater.exe","core/portable/Device.exe","core/portable/manager.mjs","core/portable/config.mjs","core/portable/recovery.mjs",
             "core/desktop/Pictelier.exe","core/desktop/Pictelier.dll","core/desktop/App.xbf","core/desktop/Pictelier.pri","core/desktop/App.ico","core/desktop/Icon.png",
@@ -121,7 +121,7 @@ namespace Pictelier.Update {
                 foreach(string mode in new[]{"ok","manual","abort","bad","lock","legacy"})Scenario(scratch,mode,Path.Combine(program,"core","portable","Updater.exe"));
                 if(args.Length==3){
                     string folder=Directory.CreateDirectory(Path.Combine(scratch,"extracted")).FullName;
-                    UpdateArchive.Extract(args[2],folder,Hash(args[2]),"v0.3.66.27-win.1",File.ReadAllText(Path.Combine(program,"core","portable","windows-version.txt")).Trim());
+                    UpdateArchive.Extract(args[2],folder,Hash(args[2]),Old,File.ReadAllText(Path.Combine(program,"core","portable","windows-version.txt")).Trim());
                     Check(Hash(Path.Combine(program,"core","desktop","Pictelier.dll"))==Hash(Path.Combine(folder,"core","desktop","Pictelier.dll")),"release content");
                     Console.WriteLine("PASS actual release ZIP accepted and extracted by updater without execution");
                 }

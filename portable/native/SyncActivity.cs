@@ -76,7 +76,7 @@ internal sealed partial class SyncPage
         if (!Active)
         {
             activityTitle.Text = starting ? "正在联系来源实例…" : "最近一次同步";
-            activityMessage.Text = starting ? "正在核对授权、允许时段和来源端任务。" : maintenance.Str("message");
+            activityMessage.Text = starting ? Localize.T("正在核对授权和来源端任务。") : maintenance.Str("message");
             return;
         }
         int percent = Math.Clamp(maintenance.Num("progressPercent"), 0, 100);

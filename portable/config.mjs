@@ -11,7 +11,7 @@ export const configDir = path.join(root, 'config')
 const file = path.join(configDir, 'portable.json')
 export const defaults = {
   INSTANCE_NAME: 'Pictelier 绘坊', WEB_ENABLED: true, HOST: '0.0.0.0', APP_PORT: 8787, APP_DATA_DIR: '.\\data',
-  APP_BASE_PATH: '', ASSETS_BASE_PATH: '', API_BASE_PATH: '', MEDIA_BASE_PATH: '', REFERENCE_BASE_PATH: '', HEALTH_BASE_PATH: '',
+  APP_BASE_PATH: '', ASSETS_BASE_PATH: '', API_BASE_PATH: '', MEDIA_BASE_PATH: '', REFERENCE_BASE_PATH: '', HEALTH_BASE_PATH: '', SYNCSERVER_BASE_PATH: '',
   TRUSTED_PROXIES: '', ALLOW_SYNC_SOURCE: 'no', CORS_ORIGIN: '*', UPLOAD_MAX_FILE_MB: 32, UPLOAD_MAX_TOTAL_MB: 128,
   AUTO_OPEN: true, RESTART_ON_FAILURE: true, MEM_LIMIT_MB: 1536, PIDS_LIMIT: 128,
   HEALTH_INTERVAL_SEC: 20, HEALTH_TIMEOUT_SEC: 5, HEALTH_RETRIES: 3, HEALTH_START_PERIOD_SEC: 30,
@@ -67,7 +67,7 @@ function check(cfg,locked=false) {
   }
   if (!cfg.INSTANCE_NAME.trim() || cfg.INSTANCE_NAME.length>48) fail('INSTANCE_NAME 需为 1–48 个字符。')
   const page = prefix(cfg.APP_BASE_PATH)
-  for (const [key,name] of [['API','api'],['ASSETS','assets'],['MEDIA','media'],['REFERENCE','references'],['HEALTH','health']]) {
+  for (const [key,name] of [['API','api'],['ASSETS','assets'],['MEDIA','media'],['REFERENCE','references'],['HEALTH','health'],['SYNCSERVER','syncserver']]) {
     const start = prefix(cfg[`${key}_BASE_PATH`] || (key==='ASSETS'?page:''))
     const route = [start,name].filter(Boolean).join('/')
     if (page===route || page.startsWith(route+'/')) fail(`APP_BASE_PATH 不能与 ${key}_BASE_PATH 下的 ${name} 路由重叠。`)
@@ -103,7 +103,7 @@ export function assemble(values,old,confirmed,online) {
 export function load() {
   if (!fs.existsSync(file)) return null
   try {
-    const c={WEB_ENABLED:true,...JSON.parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,''))}
+    const c={WEB_ENABLED:true,SYNCSERVER_BASE_PATH:defaults.SYNCSERVER_BASE_PATH,...JSON.parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,''))}
     if ('APP_SECRET_DPAPI' in c) {
       if ('APP_SECRET' in c || typeof c.APP_SECRET_DPAPI!=='string' || !c.APP_SECRET_DPAPI) throw Error()
       try { c.APP_SECRET=openLocal(c.APP_SECRET_DPAPI) } catch { return check(c,true) }

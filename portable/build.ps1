@@ -6,7 +6,8 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\dotnet-env.ps1" -Sdk $Sdk -Packages $Packages
 $src = Split-Path -Parent $PSScriptRoot
 $tag=[IO.File]::ReadAllText("$PSScriptRoot\windows-version.txt").Trim()
-if($tag -cnotmatch '^v0\.3\.66\.28-win\.[1-9][0-9]{0,8}$'){throw 'Check the Windows build tag and core version'}
+$version=([IO.File]::ReadAllText("$src\package.json") | ConvertFrom-Json).version
+if($tag -cnotmatch '^v(\d+\.\d+\.\d+\.\d+)-win\.[1-9][0-9]{0,8}$' -or $Matches[1] -cne $version){throw 'Check the Windows build tag and core version'}
 $rt = (Resolve-Path -LiteralPath $Runtime).Path
 $ff = (Resolve-Path -LiteralPath $Media).Path
 $out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)

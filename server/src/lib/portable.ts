@@ -72,7 +72,7 @@ export function portableKey(app: Context, rotate = false) {
   const sealed = 'win4:' + createHash('sha256').update(box).digest('hex') + ':' + box
   db.sqlite.transaction(() => {
     db.setAppSetting(identityKey, sealed)
-    db.sqlite.prepare("DELETE FROM app_settings WHERE key IN ('instance_sync_grants','instance_sync_slots','instance_sync_inbox')").run()
+    db.sqlite.prepare("DELETE FROM app_settings WHERE key IN ('instance_sync_grants','instance_sync_slots','instance_sync_inbox','instance_sync_cooldowns')").run()
     db.sqlite.prepare('DELETE FROM auth_sessions').run()
   })()
   keys.set(db, {record: sealed, privateKey})

@@ -168,7 +168,9 @@ internal sealed partial class Studio : Window
         if(!final)buttons.Children.Insert(0,Ui.Button("修改便携设置",()=>Navigate("portable"),true));
         SetPage(Center(Ui.Stack(Ui.Text("暂时无法启动",24,true),Ui.Text(message),buttons)));
     }
-    private static FrameworkElement Center(UIElement content)=>new ScrollViewer{VerticalContentAlignment=VerticalAlignment.Center,HorizontalContentAlignment=HorizontalAlignment.Stretch,Content=new Border{MaxWidth=508,Margin=new Thickness(22),Child=Ui.Card(content)}};
+    private static FrameworkElement Center(UIElement content)=>new ScrollViewer{
+        VerticalContentAlignment=VerticalAlignment.Center,HorizontalContentAlignment=HorizontalAlignment.Stretch,HorizontalScrollMode=ScrollMode.Disabled,
+        Content=Ui.ScrollBody(new Border{MaxWidth=508,Margin=new Thickness(22),Child=Ui.Card(content)})};
     private void ShowProgress(string title,string message)=>SetPage(Center(Ui.Stack(new ProgressRing{IsActive=true,Width=40,Height=40},Ui.Text(title,22,true),Ui.Text(message,14,false,true))));
     public Task AppliedAsync(JsonObject cfg,string url){
         config=cfg;appUrl=url;started=true;connected=true;Api.Configure(cfg,url,pipe,pipeToken);return ConnectAsync();

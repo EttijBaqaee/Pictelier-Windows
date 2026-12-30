@@ -12,6 +12,7 @@ internal sealed partial class SyncPage
     private long expiresAt;
     private bool Pending => pendingId.Length != 0 && expiresAt > Environment.TickCount64;
     private readonly TextBlock sourceStatus = Ui.Text("正在读取来源端设置…", 15, true), localId = Hint("");
+    private readonly TextBlock sourcePaths = Hint("");
     private readonly TextBlock scopeHint = Hint("仅管理员作品"), windowHint = Hint("");
     private readonly TextBlock countdown = Ui.Text("", 15, true), pendingPlan = Hint(""), issuedCode = Ui.Text("", 20, true);
     private readonly ToggleSwitch includeUsers = new() { Header = "同时同步使用码用户作品", OnContent = "包含", OffContent = "不包含" };
@@ -33,7 +34,9 @@ internal sealed partial class SyncPage
         sourcePause.Visibility = Visibility.Collapsed;
         portable = Ui.Button("前往便携设置", () => app.Navigate("portable"));
         portable.Visibility = Visibility.Collapsed;
-        source.Children.Add(Ui.Card(Ui.Stack(sourceStatus, localId, sourcePause, portable)));
+        sourcePaths.IsTextSelectionEnabled = true;
+        sourcePaths.Visibility = Visibility.Collapsed;
+        source.Children.Add(Ui.Card(Ui.Stack(sourceStatus, localId, sourcePaths, sourcePause, portable)));
 
         includeUsers.Toggled += (_, _) => scopeHint.Text = includeUsers.IsOn
             ? "将发送对应使用码、提示词、参考图和生成结果。请只授权可信的接收端。" : "仅管理员作品";
@@ -43,9 +46,10 @@ internal sealed partial class SyncPage
         closeAt.TimeChanged += (_, _) => PaintWindow();
         issueForm = Gate(Ui.Card(Ui.Stack(
             Ui.Text("签发一次性配对码", 15, true), includeUsers, scopeHint,
-            Ui.Text("每日允许同步时段  ·  北京时间（UTC+8）", 14, true),
+            Ui.Text("每日允许定时同步的时段  ·  北京时间（UTC+8）", 14, true),
             Columns(480, Ui.Field("开始时间", openAt), Ui.Field("结束时间", closeAt)), windowHint,
-            Hint("时段可跨午夜，不含结束时刻。时段外会预约到下次开放。范围和时间只对新码生效，已有授权需重新配对。"),
+            Hint("时段可跨午夜，不含结束时刻。接收端可自行调整定时计划。修改授权范围或允许时段需重新发码配对。"),
+            Hint("配对后，接收端可随时手动同步授权范围内的作品，不受上述时段限制。请只向可信的接收端发码。"),
             Hint("配对码区分大小写，30 秒内仅可使用一次。重新生成会使旧码失效。"), issue)));
         issueForm.Visibility = Visibility.Collapsed;
         source.Children.Add(issueForm);
@@ -82,7 +86,7 @@ internal sealed partial class SyncPage
     {
         sourcePause.Content = livePause.Content = sourcePaused ? "恢复被同步" : "暂停被同步";
         if (sourcePause.Visibility == Visibility.Visible)
-            sourceStatus.Text = sourcePaused ? "已暂停被同步" : "允许接收端发起新同步";
+            sourceStatus.Text = Localize.T(sourcePaused ? "已暂停被同步" : "允许接收端发起新同步");
     }
 
     private void SetGrants(JsonObject data, long requestedAt)
@@ -92,10 +96,16 @@ internal sealed partial class SyncPage
         portable.Visibility = Show(!enabled);
         if (!enabled) sourceStatus.Text = app.WebEnabled ? Localize.T("本机尚未启用同步源") : Localize.T("仅桌面 · 网页已关闭");
         PaintPause();
-        localId.Text = $"本机指纹  {Fingerprint(data)}\n" + (enabled
+        localId.Text = Localize.T("本机指纹  ") + Fingerprint(data) + "\n" + Localize.T(enabled
             ? "暂停只阻止新同步，不会中断传输或撤销授权。"
             : !app.WebEnabled ? "网页关闭时入站同步已停用。请先开启网页服务，再允许作为同步源。主动接收不受影响。"
             : "请在「便携设置 → 上传与同步」开启「允许作为同步源」。主动接收作品不受影响。");
+        var homePath = data.Str("homePath");
+        var syncServerPath = data.Str("syncServerPath");
+        sourcePaths.Visibility = Show(homePath.Length > 0 && syncServerPath.Length > 0);
+        sourcePaths.Text = Localize.T("接收端只填完整主页地址：协议、域名或 IP、端口（如需）和主页路径。") + "\n" +
+            Localize.T("主页路径：") + homePath + "\n" + Localize.T("同步通道（验证授权后自动获取）：") + syncServerPath + "\n" +
+            Localize.T("反向代理需支持主页的 HEAD 请求和 HTTP/1.1 Upgrade。直接打开同步通道会返回 404。");
         var pending = data["pending"] as JsonObject;
         // remainingMs can have a fractional part on monotonic-clock servers.
         double.TryParse(pending?["remainingMs"]?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double ms);
@@ -108,12 +118,13 @@ internal sealed partial class SyncPage
         if (list.Count == 0) grantRows.Children.Add(Ui.Card(Hint("暂无同步授权。")));
         foreach (var grant in list.OfType<JsonObject>())
         {
-            var details = Ui.Stack(Ui.Text($"槽位 {grant.Num("slot")}  ·  {Scope(grant)}", 14, true),
-                Hint(Plan(grant)), Hint($"接收端指纹  {Fingerprint(grant)}"));
-            if (grant.Str("receiverVersion") is { Length: > 0 } version) details.Children.Add(Hint("接收端版本：" + version));
+            // The grant fixes scope and allowed hours, not the receiver's current cadence.
+            var details = Ui.Stack(Ui.Text(Localize.T($"槽位 {grant.Num("slot")}") + "  ·  " + Localize.T(Scope(grant)), 14, true),
+                Hint(Plan(grant, windowOnly: true)), Hint(Localize.T("接收端指纹  ") + Fingerprint(grant)));
+            if (grant.Str("receiverVersion") is { Length: > 0 } version) details.Children.Add(Hint(Localize.T("接收端版本：") + version));
             var last = Long(grant, "lastUsedAt");
-            details.Children.Add(Hint($"授权时间：{Beijing(Long(grant, "issuedAt"))}\n" +
-                (last > 0 ? "最近连接：" + Beijing(last) : "尚未连接")));
+            details.Children.Add(Hint(Localize.T("授权时间：") + Beijing(Long(grant, "issuedAt")) + "\n" +
+                (last > 0 ? Localize.T("最近连接：") + Beijing(last) : Localize.T("尚未连接"))));
             details.Children.Add(Command("撤销授权", token => RevokeAsync(grant.Str("id"), grant, token)));
             grantRows.Children.Add(Ui.Card(details));
         }
@@ -126,8 +137,8 @@ internal sealed partial class SyncPage
         expiresAt = pending == null ? 0 : deadline;
         if (pending != null)
         {
-            pendingPlan.Text = $"本码授权：{Scope(pending)}\n{Plan(pending, true)}" +
-                (issuedId == pendingId ? "" : "\n配对码仅在签发时显示，如需新码请重新生成。");
+            pendingPlan.Text = Localize.T("本码授权：") + Localize.T(Scope(pending)) + "\n" + Plan(pending, windowOnly: true) +
+                (issuedId == pendingId ? "" : Localize.T("\n配对码仅在签发时显示，如需新码请重新生成。"));
             grantFeed.Next = Math.Min(grantFeed.Next, Environment.TickCount64 + 1500);
         }
         TickPending();

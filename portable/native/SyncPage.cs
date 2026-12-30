@@ -79,6 +79,7 @@ internal sealed partial class SyncPage : UserControl
             lifetime = null;
             old?.Cancel();
             old?.Dispose();
+            ResetConnectionCheck();
             ClearIssuedCode();
             pairCode.Password = "";
         };
@@ -88,6 +89,7 @@ internal sealed partial class SyncPage : UserControl
     {
         if (tab != index)
         {
+            ResetConnectionCheck();
             ClearIssuedCode();
             pairCode.Password = "";
         }
@@ -115,6 +117,11 @@ internal sealed partial class SyncPage : UserControl
     {
         if (lifetime == null) return;
         TickPending();
+        if (cooldownUntil > 0 && cooldownUntil <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
+        {
+            PaintManualStart();
+            slotFeed.Refresh();
+        }
         // Auth supplies the source pause flag. The maintenance endpoint alone
         // is sufficient for rapid receiver progress polls.
         if (Receiving || (starting && !Sending))
@@ -188,11 +195,11 @@ internal sealed partial class SyncPage : UserControl
 
     private void UpdateEnabled()
     {
-        receiverHost.IsEnabled = slots != null && !Active && !slotWriting;
+        receiverHost.IsEnabled = slots != null && !Active && !slotWriting && !cancelling;
         issueForm.IsEnabled = !Active && !sourceWriting && !slotWriting;
         var canManage = (!Active || Sending) && !sourceWriting;
         grantList.IsEnabled = pendingCard.IsEnabled = sourcePause.IsEnabled = livePause.IsEnabled = canManage;
-        reservations.IsEnabled = !cancelling;
+        reservations.IsEnabled = !cancelling && (!slotWriting || starting);
         inboxHost.IsEnabled = !markingRead && !Active;
         stopActions.IsEnabled = !stopping;
     }
@@ -265,9 +272,9 @@ internal sealed partial class SyncPage : UserControl
     private static long Long(JsonNode? obj, string name) => obj?[name] is JsonValue value &&
         long.TryParse(value.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) ? n : 0;
 
-    private static string Beijing(long ms) => ms is > 0 and < 253402272000000
+    private static string Beijing(long ms, bool seconds = false) => ms is > 0 and < 253402272000000
         ? DateTimeOffset.FromUnixTimeMilliseconds(ms).ToOffset(TimeSpan.FromHours(8))
-            .ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + " UTC+8" : "—";
+            .ToString(seconds ? "yyyy-MM-dd HH:mm:ss" : "yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + " UTC+8" : "—";
 
     private static string Fingerprint(JsonNode item)
     {
@@ -280,23 +287,23 @@ internal sealed partial class SyncPage : UserControl
     private static string Scope(JsonNode item) => item.Flag("includeUsers")
         ? "管理员作品和使用码用户作品" : "仅管理员作品";
 
-    private static string Plan(JsonNode entry, bool pending = false)
+    private static string Plan(JsonNode entry, bool windowOnly = false)
     {
         var window = entry.Obj("schedule").Obj("window");
         string start = window.Str("start"), end = window.Str("end");
-        if (start.Length == 0 || end.Length == 0) return "同步时间或允许时段无效";
-        if (string.CompareOrdinal(start, end) > 0) end = "次日 " + end;
-        string range = $"允许 {start} 至 {end}  ·  UTC+8";
-        if (pending) return range;
+        if (start.Length == 0 || end.Length == 0) return Localize.T("同步时间或允许时段无效");
+        if (string.CompareOrdinal(start, end) > 0) end = Localize.English ? end + " (next day)" : "次日 " + end;
+        string range = Localize.English ? $"Scheduled sync window: {start} to {end}  ·  UTC+8" : $"定时同步时段：{start} 至 {end}  ·  UTC+8";
+        if (windowOnly) return range;
         var interval = entry.Obj("interval");
         int minutes = interval.Num("minutes");
         string cadence = interval.Str("unit") switch
         {
-            "days" => $"每 {interval.Num("days")} 天",
-            "hours" when minutes < 60 => $"每 {minutes} 分钟",
-            "hours" when minutes % 60 == 0 => $"每 {minutes / 60} 小时",
-            "hours" => $"每 {minutes / 60} 小时 {minutes % 60} 分钟",
-            _ => "仅手动同步"
+            "days" => Localize.English ? $"Every {interval.Num("days")} d" : $"每 {interval.Num("days")} 天",
+            "hours" when minutes < 60 => Localize.English ? $"Every {minutes} min" : $"每 {minutes} 分钟",
+            "hours" when minutes % 60 == 0 => Localize.English ? $"Every {minutes / 60} h" : $"每 {minutes / 60} 小时",
+            "hours" => Localize.English ? $"Every {minutes / 60} h {minutes % 60} min" : $"每 {minutes / 60} 小时 {minutes % 60} 分钟",
+            _ => Localize.T("仅手动同步")
         };
         return $"{cadence}  ·  {range}";
     }

@@ -46,7 +46,7 @@ internal sealed partial class DetailPage : UserControl
         var body = Ui.Stack(header, subtitle, progress, feedback, notices, actions, layout, history);
         body.MaxWidth = 1460;
         body.Margin = new Thickness(22, 18, 22, 36);
-        Content = new ScrollViewer { Content = body, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+        Content = new ScrollViewer { Content = Ui.ScrollBody(body), HorizontalContentAlignment = HorizontalAlignment.Stretch,
             HorizontalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         poll.Tick += (_, _) => { poll.Stop(); Reload(); };
         Loaded += (_, _) => { if (life == null) { life = new(); Reload(); } };

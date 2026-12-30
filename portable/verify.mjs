@@ -140,6 +140,26 @@ async function homeCheck(url,assets){
   const js=text.match(/src="([^"]+\.js)"/)[1];assert(js.startsWith(assets))
   const script=await (await request(new URL(js,url))).text();assert(!script.includes('/api/admin/portable/'))
 }
+async function syncStatus(home,configuredPath,sourceEnabled){
+  const discovery=await request(home,{method:'HEAD'})
+  assert.equal(discovery.headers.get('x-pictelier-sync-enabled'),sourceEnabled?'yes':'no')
+  assert.equal(discovery.headers.get('x-pictelier-sync-path'),null)
+  assert.match(discovery.headers.get('cache-control')||'',/\bno-store\b/i)
+  // Only the fixture knows this path. An anonymous GET must not reveal the channel or its state.
+  const hidden=await request(new URL(configuredPath,home),{headers:{accept:'text/html'}},404)
+  assert.match(hidden.headers.get('content-type')||'',/^text\/html\b/i)
+  assert.equal(hidden.headers.get('x-pictelier-sync-path'),null)
+  assert.equal(hidden.headers.get('x-pictelier-sync-enabled'),null)
+  const html=await hidden.text()
+  assert.match(html,/<h1>\s*404 Not Found\s*<\/h1>/i)
+  assert.match(html,/\bnginx\b/i)
+  assert.doesNotMatch(html,/sourceEnabled|syncserver|pictelier/i)
+}
+async function checkSource(admin,address,auth,sourceEnabled){
+  const response=await post(admin+'check',{address},auth)
+  assert.equal(response.headers.get('x-pictelier-sync-path'),null)
+  assert.deepEqual(await response.json(),{sourceEnabled})
+}
 async function checkExitDuringUpload(instance,panel,api,auth,png) {
   const boundary='qa-'+random(), endpoint=new URL(api+'/tasks')
   assert(endpoint.hostname===local && endpoint.port && endpoint.port!=='8787')
@@ -174,22 +194,27 @@ const main=async()=>{
   let dir=copy('绘坊 A');const img=await media(dir)
   console.log('PASS bundled Sharp + FFmpeg via application poster generator, Chinese path')
   let a=launch(dir),panel=await a.panel(''),view=await read(panel)
-  assert(view.first && !view.running && view.config.WEB_ENABLED && Object.keys(view.config).length===26)
+  assert(view.first && !view.running && view.config.WEB_ENABLED && Object.keys(view.config).length===27)
+  assert.equal(view.config.SYNCSERVER_BASE_PATH,'')
   assert(!fs.existsSync(path.join(dir,'core/portable/ui')))
   assert.equal(view.config.APP_DATA_DIR,'.\\data');assert.equal(view.config.HOST,'0.0.0.0');assert.equal(view.config.APP_PORT,8787)
   const duplicate=launch(dir);await duplicate.next('fatal');assert.notEqual(await duplicate.closed,0)
   const p1=await freePort(), url1=origin(p1), api1=url1+'/api'
   const first={HOST:local,APP_PORT:p1,APP_SECRET:secret,ADMIN_PASSWORD:pass,INSTANCE_NAME:'验收实例 A'}
   await save(panel,view,{...first,APP_BASE_PATH:'bad path'},'',{},400)
+  await save(panel,view,{...first,SYNCSERVER_BASE_PATH:'bad//path'},'',{},400)
+  await save(panel,view,{...first,APP_BASE_PATH:'sync/syncserver/page',SYNCSERVER_BASE_PATH:'sync'},'',{},400)
   await save(panel,view,{...first,APP_DATA_DIR:'.\\LiCeNsEs\\data'},'',{},400)
   assert(!(fs.existsSync(path.join(dir,'config/portable.json'))))
   const firstCode=random()
   assert.equal((await save(panel,view,first,'',{newCode:firstCode})).appUrl,url1+'/')
   await save(panel,view,first,'',{},409);await homeCheck(url1+'/','/assets/')
+  await syncStatus(url1+'/','/syncserver',false)
   assert((await get(url1+'/health')).ok);assert(a.limits.includes('1536/128'))
   for(const name of ['app.db','media','backups'])assert(fs.existsSync(path.join(dir,'data',name)))
   const cfgFile=path.join(dir,'config/portable.json'),contents=fs.readFileSync(cfgFile,'utf8')
   assert(!contents.includes(pass)&&!contents.includes('ADMIN_PASSWORD'))
+  assert.equal(JSON.parse(contents).SYNCSERVER_BASE_PATH,'')
   const auth1=await login(api1,pass),g1=await grants(api1,auth1);assert(!g1.sourceEnabled);const fp=g1.fingerprint
   for (const route of ['/admin/portable/open','/admin/portable/verify','/settings']) {
     await post(api1+route,{},{...auth1,origin:url1,'x-pictelier-panel':'1'},404)
@@ -207,7 +232,7 @@ const main=async()=>{
   console.log('PASS default web 8787 configuration; isolated loopback Web usage-code session and separate administrator permissions')
   await checkExitDuringUpload(a,panel,api1,auth1,img)
   assert.match(fp,/^[0-9a-f]{8}…[0-9a-f]{8}$/);verifyIdentity(dir,fp)
-  console.log('PASS initial configuration, 28 fields, private control only, single instance, admin login, independent KDF check')
+  console.log('PASS initial configuration, 29 fields (27 public, 2 credentials), private control only, single instance, admin login, independent KDF check')
   panel=await a.panel();view=await read(panel)
   assert(!view.first&&view.running&&!JSON.stringify(view).includes(secret)&&!JSON.stringify(view).includes('PASSWORD_RECORD'))
   await save(panel,view,{},random(),{},403);await save(panel,view,{APP_SECRET:random()},pass,{},400)
@@ -233,11 +258,12 @@ const main=async()=>{
   assert.equal((await get(api1+'/auth/status',visitor)).role,'user')
   console.log('PASS web off: TCP port released, authenticated pipe only, no homepage, data management; conflict rollback and web on')
   const p2=await freePort(),url2=origin(p2),api2=url2+'/a/api'
-  const advanced={APP_PORT:p2,APP_BASE_PATH:'web',ASSETS_BASE_PATH:'/s/',API_BASE_PATH:'a',MEDIA_BASE_PATH:'m',REFERENCE_BASE_PATH:'r',HEALTH_BASE_PATH:'h',
+  const advanced={APP_PORT:p2,APP_BASE_PATH:'web',ASSETS_BASE_PATH:'/s/',API_BASE_PATH:'a',MEDIA_BASE_PATH:'m',REFERENCE_BASE_PATH:'r',HEALTH_BASE_PATH:'h',SYNCSERVER_BASE_PATH:'sync',
     TRUSTED_PROXIES:'192.0.2.4/32',CORS_ORIGIN:url2,ADMIN_PASSWORD:changed,ALLOW_SYNC_SOURCE:'yes',UPLOAD_MAX_FILE_MB:1,UPLOAD_MAX_TOTAL_MB:2,
     MEM_LIMIT_MB:1600,PIDS_LIMIT:64,HEALTH_INTERVAL_SEC:5,HEALTH_RETRIES:2,HEALTH_TIMEOUT_SEC:3,HEALTH_START_PERIOD_SEC:0,
     AUTO_OPEN:false,RESTART_ON_FAILURE:false,LOG_MAX_FILES:2,LOG_MAX_MB:2}
   assert.equal((await save(panel,view,advanced,pass)).appUrl,url2+'/web/');assert(a.limits.includes('1600/64'))
+  assert.equal(JSON.parse(fs.readFileSync(cfgFile,'utf8')).SYNCSERVER_BASE_PATH,'sync')
   await homeCheck(url2+'/web/','/s/assets/');assert((await get(url2+'/h/health')).ok)
   await get(url2+'/r/references/.check/test',{},404).then(v=>assert.match(v.message,/检测图片/))
   await login(api2,pass,401);await grants(api2,auth1,401)
@@ -248,18 +274,59 @@ const main=async()=>{
   const relocated=path.join(work,'同机 移动');assert(path.dirname(dir)===work&&!fs.existsSync(relocated));fs.renameSync(dir,relocated);dir=relocated
   a=launch(dir,'boot-tray');assert.equal((await a.next('state','running'))[2],url2+'/web/');await imageCheck(url2,auth,img)
   assert.equal((await grants(api2,auth)).fingerprint,fp)
-  console.log('PASS six prefixes, session invalidation, upload limits, port conflict, password change, restart, folder move and authenticated PNG')
+  await syncStatus(url2+'/web/','/sync/syncserver',true)
+  console.log('PASS seven prefixes, session invalidation, upload limits, port conflict, password change, restart, folder move and authenticated PNG')
   const second=copy('绘坊 B'), b=launch(second),bp=await b.panel(''),bv=await read(bp),p3=await freePort(),api3=origin(p3)+'/api'
   const bfields={...first,APP_PORT:p3,INSTANCE_NAME:'验收实例 B',APP_DATA_DIR:path.join(work,'独立 数据')}
   await save(bp,bv,{...bfields,APP_DATA_DIR:path.join(dir,'data')},'',{},409)
   await save(bp,bv,bfields);const ba=await login(api3,pass),bf=(await grants(api3,ba)).fingerprint;assert.notEqual(bf,fp)
   const together={cookie:auth.cookie+'; '+ba.cookie}
   assert.equal((await grants(api2,together)).fingerprint,fp);assert.equal((await grants(api3,together)).fingerprint,bf)
-  const issue=await (await post(api2+'/admin/instance-sync/issue',{schedule:{window:{start:'01:00',end:'10:00'}}},auth)).json()
-  const slots=await (await post(api3+'/admin/instance-sync/slots',{slot:1,enabled:false,address:url2+'/a',code:issue.code},ba)).json()
-  assert(slots[0].paired);assert.equal(slots[0].fingerprint,fp);assert.equal((await grants(api2,auth)).grants[0].fingerprint,bf)
+  const recv=api3+'/admin/instance-sync/',send=api2+'/admin/instance-sync/'
+  const plain={slot:1,enabled:false,address:url2+'/web/'}
+  await checkSource(recv,plain.address,ba,true)
+  await checkSource(send,origin(p3)+'/',auth,false)
+  await post(recv+'start',plain,ba,400)
+  const clock=delta=>new Date(Date.now()+(480+delta)*60000).toISOString().slice(11,16)
+  const schedule={window:{start:clock(120),end:clock(180)}}
+  const issue=await (await post(send+'issue',{schedule},auth)).json()
+  const [slot]=await (await post(recv+'slots',{...plain,code:issue.code},ba)).json()
+  assert(slot.paired&&!slot.enabled);assert.equal(slot.fingerprint,fp)
+  const [grant]=(await grants(api2,auth)).grants
+  assert.equal(grant.fingerprint,bf);assert.equal(grant.lastUsedAt,null)
   console.log('PASS separate same-secret identities, data lock, external data directory and actual two-way signed pairing')
+  const hourly={...plain,enabled:true,interval:{unit:'hours',minutes:75}}
+  const change={...hourly,planRevision:slot.planRevision}
+  for(const bad of [{includeUsers:true},{address:url1},{schedule},{code:issue.code},{interval:{unit:'hours',minutes:14}}])await post(recv+'slots',{...change,...bad},ba,400)
+  const [updated]=await (await post(recv+'slots',change,ba)).json()
+  assert(updated.paired&&!updated.includeUsers&&updated.nextAt>Date.now());assert.deepEqual(updated.interval,hourly.interval)
+  assert.deepEqual(updated.schedule,schedule);assert.equal(updated.fingerprint,fp)
+  await post(recv+'slots',change,ba,400)
+  assert.deepEqual((await grants(api2,auth)).grants,[grant])
+  await post(send+'source-pause',{paused:true},auth)
+  await post(recv+'start',hourly,ba,409)
+  assert(!(await get(recv+'slots',ba))[0].cooldownUntil)
+  await post(send+'source-pause',{paused:false},auth)
+  const started=Date.now()
+  const result=await (await post(recv+'start',hourly,ba)).json()
+  assert(result.confirmed && result.importedTasks===1 && result.importedImages===1,'expected one immediate out-of-window transfer')
+  const [after]=await get(recv+'slots',ba)
+  assert(after.cooldownUntil>=started+900000 && after.cooldownUntil<=Date.now()+900000)
+  assert(!after.reservation);assert.equal(after.nextAt,updated.nextAt)
+  const again=await post(recv+'start',hourly,ba,429)
+  assert(+again.headers.get('retry-after')>0)
+  const [off]=await (await post(recv+'slots',{...plain,planRevision:after.planRevision},ba)).json()
+  assert.equal(off.nextAt,null);assert.equal(off.cooldownUntil,after.cooldownUntil)
+  await post(recv+'start',plain,ba,429)
+  const [daily]=await (await post(recv+'slots',{...plain,enabled:true,interval:{unit:'days',days:2},planRevision:off.planRevision},ba)).json()
+  assert.equal(daily.cooldownUntil,after.cooldownUntil);assert.equal(daily.fingerprint,fp)
   await b.exit()
+  const restarted=launch(second);await restarted.next('state','running')
+  const [persisted]=await get(recv+'slots',ba)
+  assert.deepEqual(persisted,daily);assert.equal((await grants(api2,auth)).grants[0].id,grant.id)
+  await post(recv+'start',{...plain,enabled:true,interval:daily.interval},ba,429)
+  await restarted.exit()
+  console.log('PASS paired-only manual transfer outside scheduled hours, no re-pair on schedule changes, pause and cooldown after restart')
   panel=await a.panel();view=await read(panel)
   await save(panel,view,{APP_DATA_DIR:bfields.APP_DATA_DIR,APP_SECRET:random()},changed,{confirmDataChange:true,rotateIdentity:true},409)
   assert.equal((await grants(api2,auth)).grants[0].fingerprint,bf);await imageCheck(url2,auth,img)
@@ -300,16 +367,27 @@ const main=async()=>{
   }
   // Simulate the exact R1 public fields and plaintext data secret, with no recovery metadata.
   const legacy=copy('R1 升级'), legacyFile=path.join(legacy,'config','portable.json')
-  const old=JSON.parse(contents);delete old.RECOVERY;delete old.PASSWORD_BACKUP
+  const old=JSON.parse(contents);delete old.RECOVERY;delete old.PASSWORD_BACKUP;delete old.SYNCSERVER_BASE_PATH
+  old.APP_BASE_PATH='web';old.API_BASE_PATH='a'
   old.APP_PORT=await freePort();assert(old.HOST===local && old.APP_PORT!==8787)
   fs.mkdirSync(path.dirname(legacyFile));fs.writeFileSync(legacyFile,JSON.stringify(old),{flag:'wx'})
   const migrated=launch(legacy,'boot-tray');await migrated.next('state','running')
   const panelR1=await migrated.panel(),r1=await read(panelR1)
   assert(!r1.first&&!r1.hasRecovery&&!r1.protectedSecret)
-  await login(origin(old.APP_PORT)+'/api',pass)
+  assert.equal(r1.config.SYNCSERVER_BASE_PATH,'')
+  assert(fs.readFileSync(legacyFile,'utf8')===JSON.stringify(old),'loading an old profile must not rewrite it')
+  const legacyHome=origin(old.APP_PORT)+'/web/',legacyApi=origin(old.APP_PORT)+'/a/api'
+  await syncStatus(legacyHome,'/syncserver',false)
+  const legacyAuth=await login(legacyApi,pass),legacyFingerprint=(await grants(legacyApi,legacyAuth)).fingerprint
   await panelR1('secure',{revision:r1.revision,protect:true,newCode:random(),currentPassword:pass})
-  assert((await read(panelR1)).hasRecovery&&fs.existsSync(path.join(legacy,'data','Pictelier.recovery'))&&!fs.readFileSync(legacyFile,'utf8').includes(secret))
-  await migrated.exit();console.log('PASS existing R1 profile loads, can enable recovery and Windows user protection without replacing data secret')
+  const secured=await read(panelR1),saved=fs.readFileSync(legacyFile,'utf8')
+  assert(secured.hasRecovery&&fs.existsSync(path.join(legacy,'data','Pictelier.recovery'))&&!saved.includes(secret))
+  assert.equal(JSON.parse(saved).SYNCSERVER_BASE_PATH,'')
+  await save(panelR1,secured,{SYNCSERVER_BASE_PATH:'sync'},pass)
+  await syncStatus(legacyHome,'/sync/syncserver',false)
+  assert(JSON.parse(fs.readFileSync(legacyFile,'utf8')).PASSWORD_RECORD===old.PASSWORD_RECORD)
+  assert.equal((await grants(legacyApi,legacyAuth)).fingerprint,legacyFingerprint)
+  await migrated.exit();console.log('PASS existing R1 profile: independent sync path, recovery and Windows user protection, credentials and fingerprint retained')
   await exerciseRecovery({copy,launch,read,save,login,grants,get,post,freePort,origin,random,local})
 }
 try{await main()}finally{

@@ -25,16 +25,20 @@ internal sealed partial class SyncPage
         foreach (var message in next.OfType<JsonObject>())
         {
             bool unread = !message.Flag("read");
-            var title = $"跨实例同步  ·  槽位 {message.Num("slot")}" + (unread ? "  ·  未读" : "");
-            string reason = message.Str("reason") switch
+            var kind = message.Str("reason");
+            var side = Localize.T(kind == "channel-source" ? "接收端槽位" : "槽位");
+            var title = Localize.T("跨实例同步") + $"  ·  {side} {message.Num("slot")}" + (unread ? Localize.T("  ·  未读") : "");
+            string reason = kind switch
             {
+                "channel-source" => "接收端已通过主页验证，但无法访问本机同步服务。接收端已自动关闭此槽位的定时同步。请检查本机同步路径和反向代理。",
+                "channel-receiver" => ChannelWarning,
                 "grant" => "来源端已停用或撤销此配对授权，已暂停此槽位。请核对来源端配置，重新发码并配对。",
                 "source-disabled" => "来源端已关闭同步功能。授权和定时计划保留，重新启用后可重试。",
                 "paused" => "来源端已暂停被同步。授权保留，恢复后可手动重试或等待下次定时同步。",
                 _ => "无法连接来源端。请核对来源端开关、地址、版本和网络。定时计划保留。"
             };
             var item = Ui.Stack(Ui.Text(title, 14, unread), Ui.Text(reason),
-                Hint(Beijing(Long(message, "createdAt")) + (message.Flag("resolved") ? "  ·  已处理" : "")));
+                Hint(Beijing(Long(message, "createdAt")) + (message.Flag("resolved") ? Localize.T("  ·  已处理") : "")));
             if (unread) item.Children.Add(Command("标为已读", token => MarkReadAsync([message.Str("id")], token)));
             inbox.Children.Add(Ui.Card(item));
         }

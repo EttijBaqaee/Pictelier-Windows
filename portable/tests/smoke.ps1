@@ -36,6 +36,11 @@ $proc=[Diagnostics.Process]::Start($info)
 if(!$proc.WaitForExit(120000)){ $proc.Kill($true);throw 'Smoke test timeout' }
 if($proc.ExitCode){throw "Smoke test error $($proc.ExitCode)"}
 if(!(Test-Path -LiteralPath "$target\smoke.txt")){throw 'No QA result'}
+$log=[IO.File]::ReadAllLines("$target\smoke.txt")
+foreach($sample in 'login zh','backup zh','announcements zh','home zh','backup en','announcements en','home en','detail zh'){
+    if($log -notcontains "PASS centered viewport $sample"){throw "Missing viewport check: $sample"}
+}
+Write-Output 'PASS centered WinUI pages and cards at 1304 -> 560 -> 1920 -> 1304 DIP'
 if(!(Test-Path -LiteralPath "$target\.relaunch") -or (Test-Path -LiteralPath "$target\config\desktop-session.bin")){throw 'Expected memory-only sign-in'}
 & "$core\node.exe" -e 'const root=process.argv[1];const DB=require(root+"/core/server/node_modules/better-sqlite3");const db=new DB(root+"/data/app.db",{readonly:true,fileMustExist:true});const rows=db.prepare("SELECT status FROM tasks").all();db.close();if(rows.length!==3||rows.some(x=>x.status!=="succeeded"))throw Error("Exit cut off an active task");' $target
 if($LASTEXITCODE){throw 'Waiting for tasks before shutdown failed'}

@@ -23,7 +23,7 @@
     <PublishReadyToRun>false</PublishReadyToRun>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>0.3.66.28</Version>
+    <Version>0.3.66.30</Version>
     <Product>Pictelier 绘坊</Product>
     <Description>Pictelier 绘坊 · Windows 桌面版</Description>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>

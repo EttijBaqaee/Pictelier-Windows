@@ -46,11 +46,19 @@ internal sealed partial class SetupForm
     public async Task SmokeAsync(int port,string pass,bool web){
         App.Log("Construct setup controls");var surface=Build();App.Log("Setup constructed");
         foreach(var key in original.Select(e=>e.Key))App.Check(inputs.ContainsKey(key),key);
-        App.Check(original.Count==26,"public field count");
+        App.Check(original.Count==27&&SetupRules.Paths.Count==7&&previews.Count==7,"public fields and access paths");
         ((ComboBox)inputs["HOST"]).SelectedIndex=0;
         ((TextBox)inputs["APP_PORT"]).Text=port.ToString();
         ((ToggleSwitch)inputs["WEB_ENABLED"]).IsOn=web;
+        ((TextBox)inputs["APP_BASE_PATH"]).Text="web";
         ((TextBox)inputs["API_BASE_PATH"]).Text="qa";
+        const string syncKey="SYNCSERVER_BASE_PATH";
+        var sync=(TextBox)inputs[syncKey];
+        App.Check(sync.Text==(first?"":"sync"),"default or saved sync prefix");
+        sync.Text="";RefreshPreviews();
+        App.Check(previews[syncKey].Text=="/syncserver"&&previews["APP_BASE_PATH"].Text=="/web/"&&previews["API_BASE_PATH"].Text=="/qa/api/","independent root sync path");
+        sync.Text="sync";RefreshPreviews();
+        App.Check(previews[syncKey].Text=="/sync/syncserver"&&SetupRules.Preview(syncKey,"/sync/","web")=="/sync/syncserver","sync path preview");
         ((TextBox)inputs["INSTANCE_NAME"]).Text="绘坊隔离验收";
         ((ToggleSwitch)inputs["AUTO_OPEN"]).IsOn=false;
         if(first){
@@ -69,13 +77,16 @@ internal sealed partial class SetupForm
         App.Log("Setup populated");foreach(int width in new[]{540,1280}){
             surface.Measure(new Windows.Foundation.Size(width,680));surface.Arrange(new Windows.Foundation.Rect(0,0,width,680));
         }
-        App.Check(ReadPublic(out var cfg)&&cfg.Count==26&&cfg.Str("HOST")=="127.0.0.1"&&cfg.Num("APP_PORT")==port&&port!=8787&&cfg.Flag("WEB_ENABLED")==web,"loopback settings");
+        App.Check(ReadPublic(out var cfg)&&cfg.Count==27&&cfg.Str(syncKey)=="sync"&&cfg.Str("HOST")=="127.0.0.1"&&cfg.Num("APP_PORT")==port&&port!=8787&&cfg.Flag("WEB_ENABLED")==web,"loopback settings");
+        var clash=(JsonObject)cfg.DeepClone();clash["APP_BASE_PATH"]="sync/syncserver/page";
+        App.Check(SetupRules.Overlap(clash)!=null&&SetupRules.CheckText(syncKey,"bad//path")!=null,"sync path validation");
         App.Log("Apply settings");await SubmitAsync();App.Check(password.Password==""&&secret.Password==""&&current.Password==""&&saving,"settings submission: "+feedback.Text);
     }
 }
 
 internal sealed partial class Gallery
 {
+    internal ScrollViewer TestViewport=>scroll;
     public void CheckCodes(){
         foreach(bool value in new[]{false,true,false}){
             codes.IsChecked=value;
@@ -113,9 +124,89 @@ internal sealed partial class UsageEvents
     }
 }
 
+internal sealed partial class SyncPage
+{
+    // No network: test the actual controls on a detached page with a synthetic slot.
+    internal void CheckReceiverControls(){
+        SetSlots(new JsonArray(),true);
+        App.Check(!Reuse&&pairedControls.Visibility==Visibility.Collapsed,"pair before sync");
+        JsonObject State()=>new(){["slot"]=1,["address"]="https://example.invalid",["paired"]=true,["planRevision"]=new string('a',64),["enabled"]=false};
+        var entry=State();SetSlots(new JsonArray(entry),true);
+        App.Check(Reuse&&pairedControls.Visibility==Visibility.Visible&&startHost.IsEnabled&&!savePlanHost.IsEnabled,"paired, manual only");
+        schedule.IsOn=true;hours.Text="0";minutes.Text="10";PaintSlot();
+        App.Check(Reuse&&startHost.IsEnabled&&!savePlanHost.IsEnabled&&!SavedConfig(entry).Flag("enabled"),"manual ignores invalid draft");
+        minutes.Text="15";PaintSlot();
+        App.Check(Reuse&&startHost.IsEnabled&&savePlanHost.IsEnabled&&codeField.Visibility==Visibility.Collapsed,"change local plan without a code");
+        var cooling=State();cooling["cooldownUntil"]=DateTimeOffset.UtcNow.AddMinutes(15).ToUnixTimeMilliseconds();
+        SetSlots(new JsonArray(cooling));
+        App.Check(!startHost.IsEnabled&&savePlanHost.IsEnabled&&cooldownNotice.Visibility==Visibility.Visible,"cooldown only locks manual start");
+        SetSlots(new JsonArray(State()));App.Check(startHost.IsEnabled,"manual unlock");
+        address.Text="https://other.invalid";PaintSlot();
+        App.Check(!Reuse&&pairedControls.Visibility==Visibility.Collapsed,"different source needs pairing");
+        App.Log("PASS native pairing, manual, independent plan editing and cooldown controls");
+    }
+}
+
+internal sealed partial class BackupPage
+{
+    internal async Task<Border> ShowLogsAsync(){
+        var section=(StackPanel)tools.Content;
+        var selector=(SelectorBar)section.Children[0];
+        selector.SelectedItem=selector.Items[3];
+        await RefreshAsync(CancellationToken.None);
+        App.Check(tab==3&&logs.Children.Count>0,"backup log tab");
+        return (Border)((ContentControl)section.Children[1]).Content;
+    }
+}
+
 internal sealed partial class Studio
 {
     private string firstRecovery="";
+    private async Task CheckViewportAsync(string route){
+        var viewer=route=="home"?gallery!.TestViewport:body.Child is UserControl control?(ScrollViewer)control.Content:(ScrollViewer)body.Child;
+        var content=(FrameworkElement)((Grid)viewer.Content).Children.Single();
+        var targets=new List<FrameworkElement>();
+        if(route is "announcements" or "backup"){
+            var stack=(StackPanel)content;
+            targets.Add((TextBlock)stack.Children[0]);
+            var section=(StackPanel)stack.Children.Last();
+            if(body.Child is BackupPage backup){
+                targets.Add((Border)section.Children[0]);
+                targets.Add(await backup.ShowLogsAsync());
+            }else{
+                var list=(StackPanel)section.Children.Last();
+                using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                while(list.Children.Count==0)await Task.Delay(20,limit.Token);
+                targets.Add((Border)list.Children[0]);
+            }
+        }
+        // Measure/Arrange alone can leave the attached hidden tree at its last window size.
+        // Flush a real resize and include ScrollViewer's translation, not just ActualOffset.
+        double original=body.Width;
+        try{
+            foreach(int width in new[]{1304,560,1920,1304}){
+                body.Width=width;body.UpdateLayout();
+                double viewport=viewer.ViewportWidth;
+                double expected=Math.Min(content.MaxWidth,viewport-content.Margin.Left-content.Margin.Right);
+                double Left(FrameworkElement target)=>target.TransformToVisual(body).TransformPoint(default).X;
+                double left=Left(content),right=body.ActualWidth-left-content.ActualWidth;
+                string sample=$"{route} body={body.ActualWidth} viewport={viewport} extent={viewer.ExtentWidth} left={left} width={content.ActualWidth} right={right}";
+                App.Log("Layout "+sample);
+                App.Check(!AppWindow.IsVisible&&Math.Abs(body.ActualWidth-width)<=1&&expected>0&&Math.Abs(viewer.ExtentWidth-viewport)<=1,"viewport: "+sample);
+                if(route!="home")App.Check(Math.Abs(viewer.ActualWidth-width)<=1,"page width: "+sample);
+                App.Check(left>=0&&right>=0&&Math.Abs(left-right)<=2&&Math.Abs(content.ActualWidth-expected)<=2,"centered content: "+sample);
+                foreach(var target in targets){
+                    // TextBlock reports the rendered text width, not the full layout slot.
+                    double x=Left(target),w=target.ActualWidth;
+                    string label=$"{target.GetType().Name} left={x} width={w}";
+                    App.Log("  "+label);
+                    App.Check(Math.Abs(x-left)<=2&&w>0&&x+w<=left+expected+2,$"misaligned {label}: {sample}");
+                    if(target is Border)App.Check(Math.Abs(w-expected)<=2,"card width: "+sample);
+                }
+            }
+        }finally{body.Width=original;body.UpdateLayout();}
+        App.Log("PASS centered viewport "+route+" "+(Localize.English?"en":"zh"));
+    }
     public async Task RelaunchAsync(){
         App.Check(!autoApply&&autoCheck,"legacy update settings must be notify-only on upgrade");
         service.Start("boot-tray");
@@ -232,7 +323,8 @@ internal sealed partial class Studio
         App.Check((await EditorPixels.DecodeAsync(bytes)).Width==120,"result PNG");
         var path=Path.Combine(Service.Home,"download.png");await Api.DownloadAsync(result.Route,path);App.Check(File.ReadAllBytes(path).SequenceEqual(bytes),"download");
         var updated=await Api.PatchAsync(ViewerMedia.TaskRoute(id),new{isFavorite=true});App.Check(updated.Obj("task").Flag("isFavorite"),"favorite");
-        ShowDetail(id);App.Check(body.Child is DetailPage,"detail");Navigate("home");await composer.ReuseAsync(task);await composer.AddReferenceAsync(bytes,"synthetic.png");await composer.FlushDraftAsync();
+        ShowDetail(id);App.Check(body.Child is DetailPage,"detail");await CheckViewportAsync("detail");
+        Navigate("home");await composer.ReuseAsync(task);await composer.AddReferenceAsync(bytes,"synthetic.png");await composer.FlushDraftAsync();
         App.Log("PASS native composer -> local synthetic provider -> gallery, detail, favorite, download, reuse, reference and draft");
     }
     private async Task FormAsync(int port,string pass,bool web){
@@ -255,6 +347,7 @@ internal sealed partial class Studio
         var pass=Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
         service.Start("boot-tray");App.Log("Manager started");await FormAsync(port,pass,false);
         App.Check(page=="login"&&!IsAdmin,"initial admin login screen");
+        await CheckViewportAsync("login");
         await AdminLoginAsync(pass);App.Check(IsAdmin&&page=="home"&&work!=null,"native sign-in: "+toast.Message);
         var sessionFile=Path.Combine(Service.ConfigDir,"desktop-session.bin");
         App.Check(!File.Exists(sessionFile),"no persisted desktop session");
@@ -273,6 +366,8 @@ internal sealed partial class Studio
                     App.Check(header.DesiredSize.Width<=width,"header overflow");
                     body.Measure(new Windows.Foundation.Size(width,710));body.Arrange(new Windows.Foundation.Rect(0,0,width,710));
                 }
+                if(route=="sync")new SyncPage(this).CheckReceiverControls();
+                if(route is "settings" or "updates" or "backup" or "sync" or "announcements" or "help" or "account" or "home")await CheckViewportAsync(route);
                 await Task.Yield();
             }
             gallery!.CheckCodes();App.Log("PASS gallery code toggle off/on/off, tooltip, automation name and query "+(english?"en":"zh"));

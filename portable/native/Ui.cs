@@ -43,11 +43,14 @@ internal static class Ui
         var b=Button(label,()=>{},accent,glyph);
         b.Click+=async (_,_)=>{b.IsEnabled=false;try{await app.Run(click);}finally{b.IsEnabled=true;}};return b;
     }
+    // ScrollViewer can center a capped direct child by its desired text width even
+    // when the arranged card is wider. Let a full-width grid center the card instead.
+    public static Grid ScrollBody(FrameworkElement content)=>new(){Children={content}};
     public static ScrollViewer Page(string heading,string subtitle,UIElement body,double maxWidth=980) {
         var s=Stack(Text(heading,26,true));s.MaxWidth=maxWidth;s.Spacing=14;
         if(!string.IsNullOrWhiteSpace(subtitle))s.Children.Add(Text(subtitle,14,false,true));
         s.Children.Add(body);s.Margin=new Thickness(26,22,26,42);
-        return new ScrollViewer {Content=s,HorizontalScrollMode=ScrollMode.Disabled,HorizontalContentAlignment=HorizontalAlignment.Stretch,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
+        return new ScrollViewer {Content=ScrollBody(s),HorizontalScrollMode=ScrollMode.Disabled,HorizontalContentAlignment=HorizontalAlignment.Stretch,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
     }
     public static async Task<BitmapImage> BitmapAsync(byte[] bytes,int decodeWidth=0) {
         using var stream=new InMemoryRandomAccessStream();

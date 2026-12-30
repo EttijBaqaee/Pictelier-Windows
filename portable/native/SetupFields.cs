@@ -221,7 +221,8 @@ internal sealed partial class SetupForm
         Hint("如需将静态资源固定在根目录下，请将静态资源前缀设为 /。"),
         Ui.Text("后端服务", 15, true), Hint("下列前缀彼此独立，留空都从根目录访问，不继承主页前缀。"),
         Pair(Route("API_BASE_PATH"), Route("MEDIA_BASE_PATH")), Pair(Route("REFERENCE_BASE_PATH"), Route("HEALTH_BASE_PATH")),
-        Hint("使用公网参考图时，反向代理须保留完整路径和签名参数。修改后请重新检测节点。"));
+        Hint("使用公网参考图时，反向代理须保留完整路径和签名参数。修改后请重新检测节点。"),
+        Pair(Route("SYNCSERVER_BASE_PATH"), Hint("只填写前缀，绘坊会自动追加 /syncserver。接收端只需填写同步源的主页地址。")));
 
     private FrameworkElement Proxy() => Ui.Stack(
         Hint("只在本机使用绘坊时，通常无需修改。"),
