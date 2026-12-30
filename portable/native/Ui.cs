@@ -19,7 +19,7 @@ internal static class Ui
         var s=Stack(children);s.Orientation=Orientation.Horizontal;s.Spacing=8;s.VerticalAlignment=VerticalAlignment.Center;return s;
     }
     public static Border Card(UIElement content) {
-        var b=new Border {Child=content,Padding=new Thickness(16),CornerRadius=new CornerRadius(12),BorderThickness=new Thickness(1)};
+        var b=new Border {Child=content,Padding=new Thickness(16),CornerRadius=new CornerRadius(16),BorderThickness=new Thickness(1)};
         void Colors(){
             bool dark=b.ActualTheme==ElementTheme.Dark;
             b.Background=new SolidColorBrush(dark?Windows.UI.Color.FromArgb(174,44,46,51):Windows.UI.Color.FromArgb(214,255,255,255));
@@ -47,9 +47,17 @@ internal static class Ui
     // when the arranged card is wider. Let a full-width grid center the card instead.
     public static Grid ScrollBody(FrameworkElement content)=>new(){Children={content}};
     public static ScrollViewer Page(string heading,string subtitle,UIElement body,double maxWidth=980) {
-        var s=Stack(Text(heading,26,true));s.MaxWidth=maxWidth;s.Spacing=14;
+        var title=Text(heading,23,true);
+        var s=Stack(title);s.MaxWidth=maxWidth;s.Spacing=14;
+        // Move the page title into the fixed sheet bar, including nested form changes.
+        s.Loaded+=(_,_)=>{
+            for(DependencyObject? p=s;p!=null;p=VisualTreeHelper.GetParent(p)){
+                if(p is not Grid { Tag: TextBlock barTitle })continue;
+                barTitle.Text=title.Text;title.Visibility=Visibility.Collapsed;break;
+            }
+        };
         if(!string.IsNullOrWhiteSpace(subtitle))s.Children.Add(Text(subtitle,14,false,true));
-        s.Children.Add(body);s.Margin=new Thickness(26,22,26,42);
+        s.Children.Add(body);s.Margin=new Thickness(21,16,21,24);
         return new ScrollViewer {Content=ScrollBody(s),HorizontalScrollMode=ScrollMode.Disabled,HorizontalContentAlignment=HorizontalAlignment.Stretch,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
     }
     public static async Task<BitmapImage> BitmapAsync(byte[] bytes,int decodeWidth=0) {

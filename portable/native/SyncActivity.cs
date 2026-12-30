@@ -77,11 +77,13 @@ internal sealed partial class SyncPage
         var info = maintenance.Obj("sync");
         var label = info.Num("slot") > 0 ? Localize.T($"槽位 {info.Num("slot")}") + " · " + Trigger(info) + " · " + info.Str("peer") + "\n" : "";
         syncNumber.Text = label + "Pictelier-Sync/2  ·  " + maintenance.Str("syncId");
-        activityDetails.Visibility = Show(Active);
+        activityDetails.Visibility = Show(Active || (last && info.Num("slot") > 0));
         if (!Active)
         {
             activityTitle.Text = starting ? "正在联系来源实例…" : "最近一次同步";
             activityMessage.Text = starting ? Localize.T("正在核对授权和来源端任务。") : maintenance.Str("message");
+            activityDetails.Text = $"{Localize.T(info.Str("stage"))}  ·  {info.Num("files")} / {maintenance.Num("totalFiles")}  ·  " +
+                $"{SizeText(Long(info, "bytes"))} / {SizeText(Long(maintenance, "totalBytes"))}  ·  {Localize.T("重试")} {info.Num("retries")}";
             return;
         }
         int percent = Math.Clamp(maintenance.Num("progressPercent"), 0, 100);
@@ -89,7 +91,10 @@ internal sealed partial class SyncPage
         activityTitle.Text = (Receiving ? "正在接收作品" : Sending ? "正在发送作品" : "正在维护") + $"  ·  {percent}%";
         activityMessage.Text = maintenance.Str("message", "等待维护操作完成…");
         var lines = new List<string>();
-        if (sync) lines.Add(Localize.T(Scope(maintenance)) + " · " + Localize.T("后台同步中，切换页面不会停止。原有手动暂停状态将保留。"));
+        if (sync) {
+            lines.Add(Localize.T(Scope(maintenance)) + " · " + Localize.T("后台同步中，切换页面不会停止。原有手动暂停状态将保留。"));
+            lines.Add($"{Localize.T(info.Str("stage"))}  ·  {Localize.T("重试")} {info.Num("retries")}");
+        }
         else lines.Add("维护期间暂时无法修改配对和启动同步。已预约的同步仍可撤销。");
         if (sync && info["plan"] is JsonObject plan)
         {
@@ -110,7 +115,7 @@ internal sealed partial class SyncPage
 
     private static string SizeText(long bytes)
     {
-        string[] units = ["B", "KB", "MB", "GB", "TB", "PB"];
+        string[] units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
         double value = bytes;
         int unit = 0;
         while (value >= 1024 && unit < units.Length - 1) { value /= 1024; unit++; }

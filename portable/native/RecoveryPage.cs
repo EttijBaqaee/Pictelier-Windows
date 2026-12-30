@@ -11,7 +11,7 @@ internal sealed partial class Studio
             Content = new ProgressRing { IsActive = true, Width = 36, Height = 36 } };
         bool left = false;
         host.Unloaded += (_, _) => left = true;
-        bool Current() => !left && !done && page == "recovery" && body.Child == host;
+        bool Current() => !left && !done && page == "recovery" && ActiveHost.Child == host;
         async Task Load()
         {
             if (!Current()) return;
@@ -33,6 +33,7 @@ internal sealed partial class Studio
 
     private void LeaveRecovery()
     {
+        if (stack.Count > 0 && page == "recovery") { Dismiss(); return; }
         if (connected) Navigate(IsAdmin ? "settings" : "login"); else Send("settings");
     }
 

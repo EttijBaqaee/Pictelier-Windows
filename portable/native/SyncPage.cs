@@ -198,7 +198,7 @@ internal sealed partial class SyncPage : UserControl
         receiverHost.IsEnabled = slots != null && !Active && !slotWriting && !cancelling;
         issueForm.IsEnabled = !Active && !sourceWriting && !slotWriting;
         var canManage = (!Active || Sending) && !sourceWriting;
-        grantList.IsEnabled = pendingCard.IsEnabled = sourcePause.IsEnabled = livePause.IsEnabled = canManage;
+        uploadForm.IsEnabled = grantList.IsEnabled = pendingCard.IsEnabled = sourcePause.IsEnabled = livePause.IsEnabled = canManage;
         reservations.IsEnabled = !cancelling && (!slotWriting || starting);
         inboxHost.IsEnabled = !markingRead && !Active;
         stopActions.IsEnabled = !stopping;

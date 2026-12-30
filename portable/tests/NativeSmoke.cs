@@ -128,6 +128,11 @@ internal sealed partial class SyncPage
 {
     // No network: test the actual controls on a detached page with a synthetic slot.
     internal void CheckReceiverControls(){
+        var source = new JsonObject { ["sourceEnabled"] = true, ["grants"] = new JsonArray(), ["uploadMiB"] = 5 };
+        SetGrants(source,Environment.TickCount64);
+        App.Check(uploadLimit.Text=="5"&&uploadForm.Visibility==Visibility.Visible,"default source upload limit");
+        uploadLimit.Text="1.75";SetGrants(source,Environment.TickCount64);
+        App.Check(uploadLimit.Text=="1.75","rate edit survives polling");
         SetSlots(new JsonArray(),true);
         App.Check(!Reuse&&pairedControls.Visibility==Visibility.Collapsed,"pair before sync");
         JsonObject State()=>new(){["slot"]=1,["address"]="https://example.invalid",["paired"]=true,["planRevision"]=new string('a',64),["enabled"]=false};
@@ -159,16 +164,49 @@ internal sealed partial class BackupPage
     }
 }
 
+internal sealed partial class DetailPage
+{
+    internal async Task TestDetailAsync(Border card){
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(9));
+        while(current==null||preview.Child is not Viewer)await Task.Delay(30,timeout.Token);
+        var copy=current.DeepClone().AsObject();
+        var asset=ViewerMedia.Assets(copy).First();
+        copy["prompt"]=string.Concat(Enumerable.Repeat("A long synthetic prompt. 合成的长提示词，用于检查图片和底部操作不会被挤出窗口。\n",140));
+        copy["updatedAt"]=123;
+        copy["inputImageIds"]=new JsonArray("qa-second");
+        copy["mediaUrlsById"]=new JsonObject{[asset.Id]=asset.Route,["qa-second"]=asset.Route};
+        Render(copy,new JsonArray());
+        var width=card.Width;var height=card.Height;
+        try {
+            foreach(int w in new[]{1304,560,1920,1304}) {
+                card.Width=Math.Min(1110,w-(w==560?24:64));card.Height=w==560?580:700;
+                card.UpdateLayout();await Task.Delay(60,timeout.Token);card.UpdateLayout();
+                double Y(FrameworkElement e)=>e.TransformToVisual(card).TransformPoint(default).Y;
+                var sample=$"detail {w} preview={preview.ActualWidth}x{preview.ActualHeight} info={inspector.ViewportHeight}/{inspector.ExtentHeight} actions y={Y(actions)}";
+                App.Log(sample);
+                App.Check(wide==(w!=560)&&preview.ActualHeight>180&&inspector.ScrollableHeight>200&&inspector.ViewportHeight>70,sample);
+                App.Check(Y(actions)+34<=card.ActualHeight&&actions.ActualWidth>100&&inspector.ExtentWidth<=inspector.ViewportWidth+1,"actions in bounds: "+sample);
+                double y=Y(preview),a=Y(actions);
+                inspector.ChangeView(null,140,null,true);card.UpdateLayout();
+                App.Check(Math.Abs(y-Y(preview))<1&&Math.Abs(a-Y(actions))<1,"inspector must not move media or actions");
+            }
+            App.Check(Step(1)&&selectedId=="qa-second"&&Step(-1)&&selectedId==asset.Id,"media arrows");
+            App.Log("PASS centered viewport detail zh");
+        } finally {card.Width=width;card.Height=height;card.UpdateLayout();}
+    }
+}
+
 internal sealed partial class Studio
 {
     private string firstRecovery="";
     private async Task CheckViewportAsync(string route){
+        var body=ActiveHost;
         var viewer=route=="home"?gallery!.TestViewport:body.Child is UserControl control?(ScrollViewer)control.Content:(ScrollViewer)body.Child;
         var content=(FrameworkElement)((Grid)viewer.Content).Children.Single();
         var targets=new List<FrameworkElement>();
         if(route is "announcements" or "backup"){
             var stack=(StackPanel)content;
-            targets.Add((TextBlock)stack.Children[0]);
+            targets.Add((TextBlock)stack.Children[1]); // heading lives in the fixed bar
             var section=(StackPanel)stack.Children.Last();
             if(body.Child is BackupPage backup){
                 targets.Add((Border)section.Children[0]);
@@ -323,7 +361,14 @@ internal sealed partial class Studio
         App.Check((await EditorPixels.DecodeAsync(bytes)).Width==120,"result PNG");
         var path=Path.Combine(Service.Home,"download.png");await Api.DownloadAsync(result.Route,path);App.Check(File.ReadAllBytes(path).SequenceEqual(bytes),"download");
         var updated=await Api.PatchAsync(ViewerMedia.TaskRoute(id),new{isFavorite=true});App.Check(updated.Obj("task").Flag("isFavorite"),"favorite");
-        ShowDetail(id);App.Check(body.Child is DetailPage,"detail");await CheckViewportAsync("detail");
+        var original=body.Child;var before=gallery!.TestViewport.VerticalOffset;
+        ShowDetail(id);App.Check(ActiveHost.Child is DetailPage&&stack.Count==1&&body.Child==original&&!workspaceLayer.IsEnabled,"detail over workspace");
+        var detail=(DetailPage)ActiveHost.Child;
+        await detail.TestDetailAsync(stack[^1].Card);
+        Viewer.Open(this,task);Dismiss();App.Check(overlay.Child is Viewer&&ActiveHost.Child==detail,"viewer owns top layer");
+        CloseEditor();App.Check(page=="detail"&&ActiveHost.Child==detail,"return to detail");
+        Dismiss();App.Check(page=="home"&&stack.Count==0&&workspaceLayer.IsEnabled&&body.Child==original&&Math.Abs(gallery.TestViewport.VerticalOffset-before)<=1,"restore gallery and scroll");
+        App.Log("PASS nested media, long prompt, gallery identity and scroll retention");
         Navigate("home");await composer.ReuseAsync(task);await composer.AddReferenceAsync(bytes,"synthetic.png");await composer.FlushDraftAsync();
         App.Log("PASS native composer -> local synthetic provider -> gallery, detail, favorite, download, reuse, reference and draft");
     }
@@ -357,17 +402,31 @@ internal sealed partial class Studio
         App.Log("PASS admin login, memory-only session, administrator recheck, pipe media stats");
         foreach(bool english in new[]{false,true}){
             // Mirror the language switch in PreferencesView: pages own localized captions.
-            Localize.English=english;DropWorkspace();
+            Localize.English=english;DropWorkspace();Navigate("home");
+            var original=body.Child;
+            Navigate("settings");var settings=ActiveHost.Child;Navigate("distribution");var distribution=ActiveHost.Child;Navigate("events");
+            App.Check(stack.Count==3&&stack[0].Layer.Visibility==Visibility.Collapsed&&!workspaceLayer.IsHitTestVisible,"nested sheet stack");
+            Back();App.Check(ActiveHost.Child==distribution,"return to distribution");
+            Dismiss();App.Check(ActiveHost.Child==settings,"return to settings");
+            Dismiss();App.Check(page=="home"&&body.Child==original&&workspaceLayer.IsHitTestVisible,"preserve workspace");
+            App.Log("PASS nested cards and background input gate");
             foreach(var route in new[]{"settings","updates","providers","distribution","events","reminderAdmin","backup","sync","announcements","help","account","home"}){
-                App.Log("Measure "+route);var old=body.Child;Navigate(route);
-                App.Check(page==route&&body.Child!=null&&old!=body.Child,"load "+route+": "+toast.Message);
+                App.Log("Measure "+route);Navigate(route);shell.UpdateLayout();
+                App.Check(page==route&&ActiveHost.Child!=null&&body.Child==original,"load "+route+": "+toast.Message);
+                if(route!="home"){
+                    var sheet=stack.Single();var card=sheet.Card;var point=card.TransformToVisual(sheet.Layer).TransformPoint(default);
+                    App.Check(card.ActualHeight>0&&card.ActualHeight<=shell.ActualHeight*.96+1&&card.ActualWidth<shell.ActualWidth&&
+                        Math.Abs(2*point.X+card.ActualWidth-sheet.Layer.ActualWidth)<3&&Math.Abs(2*point.Y+card.ActualHeight-sheet.Layer.ActualHeight)<3,
+                        $"centered sheet {route}: {card.ActualWidth} x {card.ActualHeight}, offsets {point.X},{point.Y} in {sheet.Layer.ActualWidth} x {sheet.Layer.ActualHeight}");
+                }
                 foreach (int width in new[]{560,1250}){
                     FitHeader(width);header.Measure(new Windows.Foundation.Size(width,110));
                     App.Check(header.DesiredSize.Width<=width,"header overflow");
-                    body.Measure(new Windows.Foundation.Size(width,710));body.Arrange(new Windows.Foundation.Rect(0,0,width,710));
+                    ActiveHost.Measure(new Windows.Foundation.Size(width,710));ActiveHost.Arrange(new Windows.Foundation.Rect(0,0,width,710));
                 }
                 if(route=="sync")new SyncPage(this).CheckReceiverControls();
                 if(route is "settings" or "updates" or "backup" or "sync" or "announcements" or "help" or "account" or "home")await CheckViewportAsync(route);
+                if(route!="home")Dismiss();
                 await Task.Yield();
             }
             gallery!.CheckCodes();App.Log("PASS gallery code toggle off/on/off, tooltip, automation name and query "+(english?"en":"zh"));

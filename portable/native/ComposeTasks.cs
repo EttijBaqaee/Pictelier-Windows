@@ -140,7 +140,7 @@ internal sealed partial class Composer
             if (app.Prefs.Flag("clearInputAfterSubmit")) { prompt.Text = ""; references.Clear(); }
             else if (clean != null) references[0] = clean;
             RefreshOptions();
-            app.RefreshGallery();
+            app.RefreshGallery(newTask:true);
             app.Notify("任务已加入创作队列。");
             try { await FlushDraftAsync(); }
             catch (Exception e) { app.Notify("已提交，但草稿状态未更新：" + e.Message, true); }

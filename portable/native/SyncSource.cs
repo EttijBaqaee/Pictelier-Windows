@@ -7,6 +7,9 @@ namespace Pictelier;
 internal sealed partial class SyncPage
 {
     private bool sourcePaused, sourceWriting;
+    private readonly TextBox uploadLimit = new() { Width = 112, Text = "5", MaxLength = 14 };
+    private ContentControl uploadForm = null!;
+    private string savedRate = "5";
     private JsonArray? grants;
     private string pendingId = "", issuedId = "";
     private long expiresAt;
@@ -37,6 +40,13 @@ internal sealed partial class SyncPage
         sourcePaths.IsTextSelectionEnabled = true;
         sourcePaths.Visibility = Visibility.Collapsed;
         source.Children.Add(Ui.Card(Ui.Stack(sourceStatus, localId, sourcePaths, sourcePause, portable)));
+        var label = Localize.T("同步总上传限速");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(uploadLimit, label + " (MiB/s)");
+        uploadForm = Gate(Ui.Card(Ui.Stack(Ui.Text("同步总上传限速", 15, true),
+            new ViewerWrap(uploadLimit, Ui.Text("MiB/s"), Command("保存", SaveUploadAsync, true)),
+            Hint("所有接收端共享。默认 5 MiB/s，0 不限速。保存后对当前传输生效，不限制网页下载。"))));
+        uploadForm.Visibility = Visibility.Collapsed;
+        source.Children.Add(uploadForm);
 
         includeUsers.Toggled += (_, _) => scopeHint.Text = includeUsers.IsOn
             ? "将发送对应使用码、提示词、参考图和生成结果。请只授权可信的接收端。" : "仅管理员作品";
@@ -92,7 +102,10 @@ internal sealed partial class SyncPage
     private void SetGrants(JsonObject data, long requestedAt)
     {
         bool enabled = data.Flag("sourceEnabled");
-        issueForm.Visibility = sourcePause.Visibility = Show(enabled);
+        issueForm.Visibility = sourcePause.Visibility = uploadForm.Visibility = Show(enabled);
+        var rate = data["uploadMiB"]?.ToJsonString() ?? "5";
+        if (uploadLimit.Text == savedRate && uploadLimit.FocusState == FocusState.Unfocused) uploadLimit.Text = rate;
+        savedRate = rate;
         portable.Visibility = Show(!enabled);
         if (!enabled) sourceStatus.Text = app.WebEnabled ? Localize.T("本机尚未启用同步源") : Localize.T("仅桌面 · 网页已关闭");
         PaintPause();
@@ -243,6 +256,20 @@ internal sealed partial class SyncPage
             }
         }
     }
+
+    private Task SaveUploadAsync(CancellationToken token) => WriteSourceAsync(async () =>
+    {
+        if (!double.TryParse(uploadLimit.Text.Trim().Replace(',', '.'), NumberStyles.AllowDecimalPoint,
+            CultureInfo.InvariantCulture, out var value) || !double.IsFinite(value) || (value != 0 && (value < .001 || value > 1024)))
+        {
+            app.Notify(Localize.T("请输入 0.001 至 1024 MiB/s，或填 0 不限速"), true);
+            return;
+        }
+        var result = await app.Api.PostAsync(SyncApi + "upload-limit", new { uploadMiB = value }, token);
+        token.ThrowIfCancellationRequested();
+        savedRate = uploadLimit.Text = result["uploadMiB"]!.ToJsonString();
+        app.Notify(Localize.T("已更新同步总上传限速"));
+    }, token);
 
     private Task TogglePauseAsync(CancellationToken token) => WriteSourceAsync(async () =>
     {

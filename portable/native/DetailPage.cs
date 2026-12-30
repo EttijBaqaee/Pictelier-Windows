@@ -5,8 +5,11 @@ internal sealed partial class DetailPage : UserControl
     private readonly Studio app;
     private readonly string id, route;
     private readonly DispatcherTimer poll = new() { Interval = TimeSpan.FromSeconds(2) };
-    private readonly Grid layout = new() { ColumnSpacing = 16, RowSpacing = 14 };
-    private readonly Border preview = Ui.Card(Ui.Text("正在读取作品…", 14, false, true));
+    private readonly Grid layout = new() { ColumnSpacing = 16, RowSpacing = 10, Margin = new Thickness(14, 12, 14, 14) };
+    private readonly Border preview = new() { Child = Ui.Text("正在读取作品…", 14, false, true) };
+    private readonly ScrollViewer inspector = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch,
+        HorizontalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    private readonly Grid side;
     private readonly StackPanel data = Ui.Stack();
     private readonly StackPanel timeline = Ui.Stack();
     private readonly StackPanel assetInfo = Ui.Stack();
@@ -31,23 +34,29 @@ internal sealed partial class DetailPage : UserControl
         VerticalContentAlignment = VerticalAlignment.Stretch;
         this.id = id;
         route = ViewerMedia.TaskRoute(id);
-        preview.VerticalAlignment = VerticalAlignment.Top;
         data.VerticalAlignment = VerticalAlignment.Top;
         feedback.Visibility = Visibility.Collapsed;
         refresh = ViewerUi.Icon("刷新任务", "\uE72C", Reload);
         history = new Expander { Header = "任务事件", Content = timeline, HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch, IsExpanded = false };
-        var header = ViewerUi.Columns((Ui.Text("作品详情", 24, true), true), (status, false), (refresh, false));
-        var left = Ui.Stack(preview, assetInfo);
-        layout.Children.Add(left);
-        layout.Children.Add(data);
+        var badge = new Border { Child = status, CornerRadius = new(12), Padding = new Thickness(10, 4, 10, 4), Background = ViewerUi.Tint(25) };
+        var header = ViewerUi.Columns((badge, false), (subtitle, true), (refresh, false));
+        var info = Ui.Stack(header, progress, feedback, notices, data, assetInfo, history);
+        info.Margin = new Thickness(1, 1, 10, 12);
+        inspector.Content = Ui.ScrollBody(info);
+        var footer = new ScrollViewer { Content = actions, MaxHeight = 78, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollMode = ScrollMode.Disabled, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        side = ViewerUi.Rows((inspector, true), (new Border { Height = 1, Background = ViewerUi.Tint(34, 135, 142, 160) }, false), (footer, false));
+        side.RowSpacing = 8;
+        layout.Children.Add(preview);
+        layout.Children.Add(side);
         ArrangePanels(false);
-        layout.SizeChanged += (_, e) => { if (wide != (e.NewSize.Width >= 920)) ArrangePanels(!wide); };
-        var body = Ui.Stack(header, subtitle, progress, feedback, notices, actions, layout, history);
-        body.MaxWidth = 1460;
-        body.Margin = new Thickness(22, 18, 22, 36);
-        Content = new ScrollViewer { Content = Ui.ScrollBody(body), HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            HorizontalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        layout.SizeChanged += (_, e) => {
+            bool horizontal = e.NewSize.Width >= 780 || (e.NewSize.Height < 390 && e.NewSize.Width >= 580);
+            if (wide != horizontal) ArrangePanels(horizontal);
+            footer.MaxHeight = e.NewSize.Height < 455 && !horizontal ? 39 : 78;
+        };
+        Content = layout;
         poll.Tick += (_, _) => { poll.Stop(); Reload(); };
         Loaded += (_, _) => { if (life == null) { life = new(); Reload(); } };
         Unloaded += (_, _) => { poll.Stop(); life?.Cancel(); life?.Dispose(); life = get = null; };
@@ -57,13 +66,15 @@ internal sealed partial class DetailPage : UserControl
     {
         wide = horizontal;
         layout.RowDefinitions.Clear(); layout.ColumnDefinitions.Clear();
-        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.45, GridUnitType.Star) });
-        if (horizontal) layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        else layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        Grid.SetColumn(data, horizontal ? 1 : 0);
-        Grid.SetRow(data, horizontal ? 0 : 1);
+        layout.RowDefinitions.Add(new() { Height = new GridLength(1.22, GridUnitType.Star) });
+        layout.ColumnDefinitions.Add(new() { Width = new GridLength(1.43, GridUnitType.Star) });
+        if (horizontal) layout.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        else layout.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(side, horizontal ? 1 : 0);
+        Grid.SetRow(side, horizontal ? 0 : 1);
     }
+
+    internal bool Step(int delta) => preview.Child is Viewer viewer && viewer.Step(delta);
 
     private void Reload()
     {
@@ -160,18 +171,26 @@ internal sealed partial class DetailPage : UserControl
         actions.Children.Clear();
         bool favorite = task.Flag("isFavorite"), archived = task.Flag("isArchived");
         bool retry = task.Str("status") == "error" || app.Prefs.Flag("alwaysShowRetryButton");
-        void Add(string title, Func<CancellationToken, Task> execute, string? glyph = null) =>
-            actions.Children.Add(Ui.Async(title, app, () => MutateAsync(execute), false, glyph));
+        var menu = new MenuFlyout();
+        void Add(string title, Func<CancellationToken, Task> execute, string glyph) {
+            var item = new MenuFlyoutItem { Text = Localize.T(title), Icon = new FontIcon { Glyph = glyph } };
+            item.Click += (_, _) => _ = app.Run(() => MutateAsync(execute));
+            menu.Items.Add(item);
+        }
         if (retry) actions.Children.Add(Ui.Button("重试（回填后确认）", () => Reuse(0), true, "\uE72C"));
         actions.Children.Add(Ui.Button("复用配置", () => Reuse(0), !retry, "\uE7A7"));
-        Add(favorite ? "取消收藏" : "收藏", ct => FlagAsync("isFavorite", !favorite, ct), favorite ? "\uE735" : "\uE734");
+        actions.Children.Add(Ui.Async(favorite ? "取消收藏" : "收藏", app, () => MutateAsync(ct => FlagAsync("isFavorite", !favorite, ct)), false, favorite ? "\uE735" : "\uE734"));
         Add(archived ? "取消归档" : "归档", ct => FlagAsync("isArchived", !archived, ct), "\uE7B8");
         if (count > 1) Add("下载全部", ct => ViewerMedia.ExportAsync(app, [task], ct, message =>
         {
             feedback.Text = message;
             feedback.Visibility = Visibility.Visible;
         }), "\uE896");
+        menu.Items.Add(new MenuFlyoutSeparator());
         Add("删除记录…", DeleteAsync, "\uE74D");
+        var more = ViewerUi.Icon(Localize.T("更多操作"), "\uE712", () => { });
+        more.Width = more.Height = 35; more.Flyout = menu;
+        actions.Children.Add(more);
     }
 
     private async Task MutateAsync(Func<CancellationToken, Task> action)
@@ -206,7 +225,7 @@ internal sealed partial class DetailPage : UserControl
         await app.Api.DeleteAsync(route, ct);
         if (ct.IsCancellationRequested) return;
         app.Notify("记录已删除");
-        app.Navigate("home");
+        app.CloseDetails();
     }
 
     private void Reuse(int count)
@@ -294,8 +313,11 @@ internal sealed partial class DetailPage : UserControl
     {
         data.Children.Clear();
         string prompt = task.Str("prompt");
-        var title = ViewerUi.Columns((Ui.Text("提示词", 16, true), true), (Ui.Button("复制提示词", () => app.Copy(prompt)), false));
-        data.Children.Add(Ui.Card(Ui.Stack(title, Selectable(prompt.Length == 0 ? "（无提示词）" : prompt))));
+        var title = ViewerUi.Columns((Ui.Text("提示词", 16, true), true), (ViewerUi.Icon(Localize.T("复制提示词"), "\uE8C8", () => app.Copy(prompt)), false));
+        var text = Selectable(prompt.Length == 0 ? "（无提示词）" : prompt);
+        text.LineHeight = 23;
+        var promptCard = Ui.Stack(title, text); promptCard.Spacing = 5;
+        data.Children.Add(Ui.Card(promptCard));
         var fields = Ui.Stack(Ui.Text("生成参数", 16, true)); fields.Spacing = 8;
         Parameters(fields, task.Obj("params"));
         int count = task.Arr("outputImages").Count + task.Arr("outputVideos").Count;

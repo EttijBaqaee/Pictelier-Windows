@@ -38,8 +38,9 @@ pwsh -NoProfile -File .\src\portable\tests\smoke.ps1 -Source .\out\Pictelier -Sc
 
 `tests/smoke.ps1` 在新目录复制 WinUI 源并替换入口和托盘显示，不激活窗口。以退出码及独立目录中 `smoke.txt` 最后一行 `PASS clean shutdown` 为准。用户交互、真实托盘、媒体硬件和跨操作系统行为需要另行人工验收。上游回归见 `scripts/regression`。构建机的 SDK、时间戳、Zip 压缩实现可能影响输出字节；请按交付清单验证对应的成品。
 
-编译服务端后运行 `node scripts/regression/maintenance.mjs` 和 `node scripts/regression/sync-r2.mjs`。后者在独立临时目录使用 IPv4/IPv6 回环服务、限速转发器和 529 个合成媒体，覆盖断流、缺失、丢弃、冷却、后台运行、使用码隔离和策略刷新。同步回归请用两个隔离的 .30 实例，保留既有的手动同步能力门槛和授权规则：
+编译服务端后运行 `node scripts/regression/maintenance.mjs` 和 `node scripts/regression/sync-r2.mjs`。后者在独立临时目录使用 IPv4/IPv6 回环服务、限速转发器和 529 个合成媒体，覆盖断流、缺失、丢弃、冷却、后台运行、使用码隔离和策略刷新，另校验 10,647 条小文件。可另运行 `node scripts/regression/sync-r2.mjs --large` 在回环代理传输万项清单并强制断线两次，需预留至少 2 GiB 临时空间。同步回归请用两个隔离的 .30 实例，保留既有的手动同步能力门槛和授权规则：
 
+- `--large` 默认为一件一图，追加 `--grouped` 改为每件最多四图，均为 10,647 个测试媒体。先检查默认 5 MiB/s，再在传输中将测试实例显式调为 0，以便在测试时限内完成重连、入库和回读校验。限速另有双路合计计时测试。
 - 在被同步端设置 `APP_BASE_PATH=web`、`API_BASE_PATH=a`，验证「访问路径」第七项「同步服务」`SYNCSERVER_BASE_PATH` 留空或填 `/` 均走 `/syncserver`，填 `/s/` 走 `/s/syncserver`，均不继承前两项。
 - 在接收端只填主页（含 `/web/`），不填配对码点「检查连接」，仅显示是否启用。`HEAD /web/` 的同步信息只含协议标志和 `X-Pictelier-Sync-Enabled: yes/no`，不得返回路径或通行证明。
 - 初次配对和已有授权验证均在主页 `/web/` 通过 HTTP/1.1 Upgrade 进行。每个新同步码使用独立的 16 字节随机盐，使用 scrypt 派生的密钥完成 TLS 1.3 PSK 证明，不传明码或可复用哈希。已有授权复连须用原配对密钥和实例身份验证。通过后才在加密连接中下发实际同源路径及短时一次性通行证明；无效配对码或已撤销授权不得取得两者。
@@ -50,7 +51,7 @@ pwsh -NoProfile -File .\src\portable\tests\smoke.ps1 -Source .\out\Pictelier -Sc
 
 ## Windows 版本与更新包
 
-本次标签为 `v0.3.66.30-win.2`。核心升版后 Windows 修订号从 1 起算，后续桌面修订只提升 `portable/windows-version.txt` 中的修订号，同步修订用户说明并重新构建。标题、更新检查与安装时的版本握手使用同一个内嵌标签；不要事后改动包内标记。跟进新版核心时，同时更新项目、入口程序集、清单、构建校验及测试版本，重新验证数据库兼容和备份恢复。正式发行应始终单调升版，不能用原标签覆盖已有内容。
+本次发行标签为 `v0.3.66.30-win.3`。核心升版后 Windows 修订号从 1 起算，后续桌面修订只提升 `portable/windows-version.txt` 中的修订号，同步修订用户说明并重新构建。标题、更新检查与安装时的版本握手使用同一个内嵌标签；不要事后改动包内标记。跟进新版核心时，同时更新项目、入口程序集、清单、构建校验及测试版本，重新验证数据库兼容和备份恢复。正式发行应始终单调升版，不能用原标签覆盖已有内容。
 
 ```powershell
 # 只打包干净、从未启动的 build.ps1 输出；请勿使用个人安装目录。

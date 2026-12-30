@@ -15,7 +15,8 @@ internal sealed partial class Composer : UserControl
     private readonly TextBox prompt = new()
     {
         AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 52, MaxHeight = 108,
-        FontSize = 15, CornerRadius = new CornerRadius(9), Padding = new Thickness(11, 7, 11, 7)
+        FontSize = 15, CornerRadius = new CornerRadius(13), Padding = new Thickness(13, 9, 13, 9),
+        PlaceholderText = Localize.English ? "Describe your idea…  @ references" : "描述想创作的画面…  输入 @ 引用参考图"
     };
     private readonly ComboBox mode = new() { MinWidth = 76, ItemsSource = new[] { Localize.T("图像"), Localize.T("视频") }, SelectedIndex = 0 };
     private readonly ComboBox provider = new() { HorizontalAlignment = HorizontalAlignment.Stretch, MinWidth = 56, MaxDropDownHeight = 360 };
@@ -83,10 +84,12 @@ internal sealed partial class Composer : UserControl
         content.Spacing = 6;
         var card = Ui.Card(content);
         card.Padding = new Thickness(12, 10, 12, 10);
-        card.CornerRadius = new CornerRadius(14);
+        card.CornerRadius = new CornerRadius(22);
+        send.CornerRadius = new CornerRadius(17);
+        foreach (var control in new Control[] { mode, provider, parameters, attach, paste, more }) control.CornerRadius = new CornerRadius(12);
         Content = card;
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
-        MaxWidth = 1360;
+        MaxWidth = 1120;
         SizeChanged += (_, e) =>
         {
             bool narrow = e.NewSize.Width < 610;
@@ -173,6 +176,8 @@ internal sealed partial class Composer : UserControl
             catch (Exception ex) { app.Notify(ex.Message, true); }
         }
     }
+
+    public void RefreshProviders() { if (page is { IsCancellationRequested: false }) _ = app.Run(() => LoadAsync(page.Token)); }
 
     private async Task LoadAsync(CancellationToken ct)
     {

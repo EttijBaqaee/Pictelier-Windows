@@ -75,7 +75,7 @@ internal sealed partial class Studio : Window
             Padding=new Thickness(0),HorizontalAlignment=HorizontalAlignment.Left};
         header.Children.Add(Ui.Row(back,logo,status));Grid.SetColumn(actions,1);header.Children.Add(actions);
         main.Children.Add(header);Grid.SetRow(body,1);main.Children.Add(body);
-        desktopSurface.Content=main;shell.Children.Add(desktopSurface);shell.Children.Add(overlay);shell.Children.Add(toast);
+        MountSurfaces();
         shell.SizeChanged+=(_,args)=>FitHeader(args.NewSize.Width);
         toastTimer.Tick+=(_,_)=>{toast.IsOpen=false;toastTimer.Stop();};
         pulse.Tick+=async (_,_)=>{
@@ -132,7 +132,9 @@ internal sealed partial class Studio : Window
             switch(fields[0]) {
                 case "config":config=JsonNode.Parse(fields[1])!.AsObject();pipe=fields[2];pipeToken=fields[3];cacheScope=fields[4];break;
                 case "show":if(!forceTray)Restore();break;
-                case "setup":Restore();page="portable";SetPage(new PortablePage(this));break;
+                case "setup":Restore();
+                    if(connected&&IsAdmin)ShowSheet("portable",new PortablePage(this));
+                    else {page="portable";SetPage(new PortablePage(this));}break;
                 case "folder":
                     if(Directory.Exists(fields[1])&&Path.IsPathFullyQualified(fields[1])&&!fields[1].StartsWith(@"\\"))Process.Start(new ProcessStartInfo(fields[1]){UseShellExecute=true,Verb="open"});break;
                 case "state":
@@ -236,7 +238,7 @@ internal sealed partial class Studio : Window
         if(connected){
             var job=Auth.Obj("maintenance");
             if(signedIn && IsAdmin && job.Str("operation")=="instance_sync_receive" && job.Str("phase")=="completed" &&
-                (previousJob.Flag("active")||previousJob.Str("syncId")!=job.Str("syncId"))) RefreshGallery();
+                (previousJob.Flag("active")||previousJob.Str("syncId")!=job.Str("syncId"))) gallery?.RefreshInPlace();
             status.Text=Auth.Flag("syncActive") ? U("后台同步","Syncing")+$" · {job.Num("progressPercent")}%" : Localize.T(job.Flag("active")?"正在维护":Auth.Flag("submissionsPaused")?"暂停接单":OnlineStatus);
         }
     }
@@ -261,7 +263,9 @@ internal sealed partial class Studio : Window
     public async Task<ContentDialogResult> ShowDialogAsync(ContentDialog dialog){
         if(dialogOpen||Root.XamlRoot==null)return ContentDialogResult.None;
         dialog.XamlRoot=Root.XamlRoot;dialog.RequestedTheme=shell.ActualTheme;
-        dialogOpen=true;try{return await dialog.ShowAsync();}finally{dialogOpen=false;}
+        dialog.CornerRadius=new CornerRadius(20);
+        var origin=Focused();
+        dialogOpen=true;try{return await dialog.ShowAsync();}finally{dialogOpen=false;if(origin!=null)RestoreFocus(origin);}
     }
     public async Task<bool> ConfirmAsync(string title,string message,string accept="确定")=>
         await ShowDialogAsync(new ContentDialog{Title=Localize.T(title),Content=Ui.Text(message),PrimaryButtonText=Localize.T(accept),CloseButtonText=Localize.T("取消"),DefaultButton=ContentDialogButton.Close})==ContentDialogResult.Primary;

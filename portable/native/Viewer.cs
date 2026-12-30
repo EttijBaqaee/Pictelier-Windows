@@ -85,10 +85,11 @@ internal sealed partial class Viewer : UserControl
         previous = ViewerUi.Icon("上一张", "\uE76B", () => Select(index - 1));
         next = ViewerUi.Icon("下一张", "\uE76C", () => Select(index + 1));
         caption.VerticalAlignment = VerticalAlignment.Center;
-        var header = ViewerUi.Columns((previous, false), (caption, true), (next, false));
+        var header = ViewerUi.Columns((caption, true));
         if (full)
         {
-            back = Ui.Button("关闭", Close, false, "\uE8BB");
+            back = ViewerUi.Icon(Localize.T("关闭") + "  Esc", "\uE8BB", Close);
+            back.CornerRadius = new(18); back.Height = back.Width = 36;
             header = ViewerUi.Columns((header, true), (back, false));
             RequestedTheme = ElementTheme.Dark;
             Background = ViewerUi.Tint(255, 20, 23, 30);
@@ -97,8 +98,8 @@ internal sealed partial class Viewer : UserControl
         else
         {
             header = ViewerUi.Columns((header, true), (ViewerUi.Icon("全窗查看", "\uE740", Expand), false));
-            surface.Height = 370;
-            SizeChanged += (_, e) => surface.Height = Math.Clamp(e.NewSize.Width * .69, 220, 510);
+            surface.CornerRadius = new(16);
+            surface.Background = ViewerUi.Tint(255, 19, 22, 29);
         }
 
         frame.Children.Add(secondary);
@@ -153,12 +154,28 @@ internal sealed partial class Viewer : UserControl
         info.HorizontalAlignment = HorizontalAlignment.Center;
         info.VerticalAlignment = VerticalAlignment.Center;
         surface.Children.Add(info);
+        foreach (var arrow in new[] { previous, next }) {
+            arrow.Width = arrow.Height = 36; arrow.CornerRadius = new(18);
+            arrow.RequestedTheme = ElementTheme.Dark;
+            arrow.Background = ViewerUi.Tint(152, 16, 19, 26);
+            arrow.Foreground = ViewerUi.Tint(255, 255, 255, 255);
+            arrow.HorizontalAlignment = arrow == previous ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+            arrow.VerticalAlignment = VerticalAlignment.Center;
+            arrow.Margin = new Thickness(9, 0, 9, 0);
+            surface.Children.Add(arrow);
+        }
         strip = new ScrollViewer { Content = film, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollMode = ScrollMode.Enabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
             VerticalScrollMode = ScrollMode.Disabled, Visibility = files.Count > 1 ? Visibility.Visible : Visibility.Collapsed };
-        var toolbar = new ScrollViewer { Content = tools, MaxHeight = full ? 126 : 210, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        var grid = ViewerUi.Rows((header, false), (surface, full), (strip, false), (toolbar, false));
-        grid.RowSpacing = 9;
+        var toolbar = new ScrollViewer { Content = tools, MaxHeight = 80, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch, HorizontalScrollMode = ScrollMode.Disabled };
+        var grid = ViewerUi.Rows((header, false), (surface, true), (strip, false), (toolbar, false));
+        grid.RowSpacing = 7;
+        SizeChanged += (_, e) => {
+            toolbar.MaxHeight = e.NewSize.Height < 385 ? 38 : full ? 126 : 80;
+            strip.Visibility = files.Count > 1 && e.NewSize.Height >= 275 ? Visibility.Visible : Visibility.Collapsed;
+            grid.RowSpacing = e.NewSize.Height < 260 ? 3 : 7;
+        };
         Content = grid;
         if (full)
         {
@@ -221,6 +238,10 @@ internal sealed partial class Viewer : UserControl
             if (!ct.IsCancellationRequested && !Hidden) target.Source = image;
         }
         catch (Exception) { /* A missing thumbnail must not prevent opening the original. */ }
+    }
+
+    internal bool Step(int delta) {
+        int before = index; Select(index + delta); return before != index;
     }
 
     private void Select(int value)
@@ -332,11 +353,20 @@ internal sealed partial class Viewer : UserControl
     {
         tools.Children.Clear();
         var file = Current;
-        void Command(string title, Func<Task> run, string? glyph = null) => tools.Children.Add(Ui.Async(title, app, async () =>
+        var menu = new MenuFlyout();
+        void Command(string title, Func<Task> run, string? glyph = null)
         {
-            try { if (!ct.IsCancellationRequested) await run(); }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-        }, false, glyph));
+            async Task Execute() {
+                try { if (!ct.IsCancellationRequested) await run(); }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+            }
+            if (glyph != null || full) tools.Children.Add(Ui.Async(title, app, Execute, false, glyph));
+            else {
+                var entry = new MenuFlyoutItem { Text = Localize.T(title) };
+                entry.Click += (_, _) => _ = app.Run(Execute);
+                menu.Items.Add(entry);
+            }
+        }
         if (!file.Video && !Hidden)
         {
             tools.Children.Add(ViewerUi.Icon("缩小", "\uE71F", () => Zoom(zoom.ZoomFactor / 1.25)));
@@ -364,7 +394,11 @@ internal sealed partial class Viewer : UserControl
             Command(Layer != null && LayerMode == "mask" ? "继续编辑遮罩" : "遮罩编辑", () => EditAsync(file, "mask", ct));
             Command(Layer != null && LayerMode == "markup" ? "继续标注" : "标注", () => EditAsync(file, "markup", ct));
         }
-        tools.Children.Add(Ui.Button(Hidden ? "显示预览" : "隐藏预览", () => { privacy.Toggle(TaskId); BuildStrip(); Start(false); }));
+        Command(Hidden ? "显示预览" : "隐藏预览", () => { privacy.Toggle(TaskId); BuildStrip(); Start(false); return Task.CompletedTask; });
+        if (menu.Items.Count > 0) {
+            var more = ViewerUi.Icon(Localize.T("更多操作"), "\uE712", () => { });
+            more.Flyout = menu; tools.Children.Insert(0, more);
+        }
     }
 
     private async Task EditAsync(ViewerAsset file, string mode, CancellationToken ct)

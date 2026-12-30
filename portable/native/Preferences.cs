@@ -89,8 +89,8 @@ internal sealed partial class Studio
                 if(page!="home"||overlay.Visibility==Visibility.Visible||!AppWindow.IsVisible||dialogOpen||!Auth.Flag("authenticated"))break;
                 var key=ReminderSlot(item,now);if(key==null||seen.ContainsKey(key))continue;
                 var content=await ReminderContent(item);if(page!="home"||dialogOpen||pendingExit!=null||!AppWindow.IsVisible)break;
-                var alert=new ContentDialog{XamlRoot=Root.XamlRoot,RequestedTheme=shell.ActualTheme,Title=item.Str("title","绘坊公告"),Content=new ScrollViewer{Content=content,MaxHeight=460},CloseButtonText="知道了"};
-                dialogOpen=true;try{await alert.ShowAsync();}finally{dialogOpen=false;}
+                var alert=new ContentDialog{Title=item.Str("title","绘坊公告"),Content=new ScrollViewer{Content=content,MaxHeight=460},CloseButtonText=Localize.T("知道了")};
+                await ShowDialogAsync(alert);
                 seen[key]=now.ToString("yyyy-MM-dd");while(seen.Count>500)seen.Remove(seen.First().Key);File.WriteAllText(ReminderFile,seen.ToJsonString());
             }
         }catch(Exception error)when(error is not OutOfMemoryException){/* Manual review remains available. */}
@@ -115,7 +115,11 @@ internal sealed partial class Studio
             foreach(var item in result.Arr("items").OfType<JsonObject>().OrderByDescending(n=>n.Str("updatedAt",n.Str("startAt"))).Take(30)){
                 var start=DateTimeOffset.Parse(item.Str("startAt")).ToLocalTime();var end=DateTimeOffset.Parse(item.Str("endAt")).ToLocalTime();
                 string phase=!item.Flag("enabled")?"已关闭":start>DateTimeOffset.Now?"未开始":end<DateTimeOffset.Now?"已结束":"进行中";
-                list.Children.Add(Ui.Card(Ui.Stack(Ui.Text(item.Str("title"),18,true),Ui.Text($"{phase}　{start:g} — {end:g}",12,false,true),await ReminderContent(item))));
+                var open=Ui.Async("查看详情",this,async()=>{
+                    var message=await ReminderContent(item);
+                    if(page=="announcements"&&IsAdmin&&list.IsLoaded)ShowSheet("message",Ui.Page(item.Str("title"),$"{phase}　{start:g} — {end:g}",message));
+                });
+                list.Children.Add(Ui.Card(ViewerUi.Columns((Ui.Stack(Ui.Text(item.Str("title"),16,true),Ui.Text($"{phase}　{start:g} — {end:g}",12,false,true)),true),(open,false))));
             }
             if(list.Children.Count==0)list.Children.Add(Ui.Card(Ui.Text("暂时没有公告。")));
         }

@@ -13,6 +13,7 @@ internal sealed partial class Gallery : UserControl
     private readonly ScrollViewer scroll = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch,
         HorizontalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     private readonly Grid wall = new() { ColumnSpacing = 12, RowSpacing = 12 };
+    private const double CardHeight = 316;
     private readonly TextBox query = new() { PlaceholderText = "搜索提示词、参数、比例、使用码…", MinWidth = 0, MaxLength = 256 };
     private readonly ComboBox mode = Choice("包含", "排除");
     private readonly ComboBox kind = Choice("全部类型", "图片", "视频");
@@ -195,6 +196,8 @@ internal sealed partial class Gallery : UserControl
         foreach (var tile in tiles) tile.Fetching = false;
     }
 
+    public void RefreshInPlace() => Request(true);
+
     public void Refresh()
     {
         page = 1;
@@ -372,7 +375,7 @@ internal sealed partial class Gallery : UserControl
 
     private void LayoutWall(double width, bool force = false)
     {
-        int count = Math.Clamp((int)((width + 12) / 358), 1, 4);
+        int count = Math.Clamp((int)((width + 12) / 269), 1, 6);
         if (!force && columns == count) return;
         columns = count;
         wall.ColumnDefinitions.Clear(); wall.RowDefinitions.Clear();
@@ -389,8 +392,9 @@ internal sealed partial class Gallery : UserControl
     {
         if (life == null || columns < 1 || tiles.Count == 0) return;
         double top = scroll.VerticalOffset - wall.ActualOffset.Y;
-        int start = Math.Max(0, (int)(top / 178) - 2) * columns;
-        int end = Math.Min(tiles.Count, ((int)((top + scroll.ViewportHeight) / 178) + 4) * columns);
+        double step = CardHeight + wall.RowSpacing;
+        int start = Math.Max(0, (int)(top / step) - 2) * columns;
+        int end = Math.Min(tiles.Count, ((int)((top + scroll.ViewportHeight) / step) + 4) * columns);
         for (int i = start; i < end; i++)
         {
             var tile = tiles[i];
@@ -417,7 +421,7 @@ internal sealed partial class Gallery : UserControl
         bool hidden = privacy.IsHidden(id);
         bool running = task.Str("status") == "running", error = task.Str("status") == "error";
         bool starred = task.Flag("isFavorite"), stored = task.Flag("isArchived");
-        var preview = new Grid { Width = 146, Background = ViewerUi.Tint(18, 100, 135, 182) };
+        var preview = new Grid { CornerRadius = new CornerRadius(14, 14, 0, 0), Background = ViewerUi.Tint(18, 100, 135, 182) };
         var image = new Image { Stretch = Stretch.UniformToFill };
         var url = hidden ? "" : file?.Preview ?? "";
         if (old != null && old.Url == url && url.Length != 0) image.Source = old.Thumbnail.Source;
@@ -448,7 +452,7 @@ internal sealed partial class Gallery : UserControl
             Margin = new Thickness(5, 4, 0, 0), VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Left }, "选择这条记录");
         box.Click += (_, _) => ToggleSelection(id);
         var prompt = task.Str("prompt");
-        var title = ViewerUi.Line(string.IsNullOrWhiteSpace(prompt) ? "（无提示词）" : prompt, 14, false, 3);
+        var title = ViewerUi.Line(string.IsNullOrWhiteSpace(prompt) ? "（无提示词）" : prompt, 14, false, 2);
         title.VerticalAlignment = VerticalAlignment.Top;
         var p = task.Obj("params");
         var provider = task.Str("providerProfileName");
@@ -460,8 +464,9 @@ internal sealed partial class Gallery : UserControl
         var meta = ViewerUi.Hint(ViewerUi.Line(details, 12, true), details);
         var stamp = ViewerUi.Line(ViewerUi.Join(ViewerMedia.Status(task), running ? ViewerMedia.Elapsed(task) : ViewerMedia.Time(task["createdAt"], true)), 12);
         if (error || running) stamp.Foreground = error ? ViewerUi.Tint(255, 218, 87, 87) : ViewerUi.Tint(255, 59, 145, 231);
-        var info = ViewerUi.Rows((title, true), (stamp, false), (meta, false));
-        info.RowSpacing = 4;
+        var info = ViewerUi.Rows((title, true), (meta, false), (stamp, false));
+        info.RowSpacing = 4; info.Height = 96; info.Margin = new Thickness(12, 9, 12, 8);
+        stamp.Margin = new Thickness(0, 4, 139, 4);
         if (running) preview.Children.Add(new ProgressBar { Value = Math.Clamp(task.Num("progressPercent"), 0, 100), Height = 4, VerticalAlignment = VerticalAlignment.Bottom });
         var star = ViewerUi.Icon(starred ? "取消收藏" : "收藏", starred ? "\uE735" : "\uE734", () => Change(task, "isFavorite"));
         if (starred) star.Foreground = ViewerUi.Tint(255, 232, 162, 26);
@@ -493,9 +498,7 @@ internal sealed partial class Gallery : UserControl
         Option("删除记录…", () => Change(task, "delete"));
         more.Flyout = menu;
         var actions = Ui.Row(star, store, reuse, more); actions.Spacing = 5;
-        var right = ViewerUi.Rows((info, true), (new Border { Height = 30 }, false));
-        right.RowSpacing = 7; right.Margin = new Thickness(2, 10, 9, 8);
-        var content = ViewerUi.Columns((preview, false), (right, true));
+        var content = ViewerUi.Rows((preview, true), (info, false));
         var hit = new Button { Background = ViewerUi.Tint(0), BorderThickness = new Thickness(0), Padding = new Thickness(0),
             Content = content, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch,
             HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch };
@@ -508,9 +511,9 @@ internal sealed partial class Gallery : UserControl
         actions.HorizontalAlignment = HorizontalAlignment.Right; actions.VerticalAlignment = VerticalAlignment.Bottom;
         actions.Margin = new Thickness(0, 0, 9, 8);
         body.Children.Add(actions);
-        var ring = new Border { Child = body, CornerRadius = new CornerRadius(11), BorderThickness = new Thickness(2) };
-        var shell = Ui.Card(ring); shell.Padding = new Thickness(0); shell.Height = 166;
-        shell.SizeChanged += (_, e) => preview.Width = Math.Clamp(e.NewSize.Width * .41, 80, Math.Min(160, Math.Max(80, e.NewSize.Width - 165)));
+        var ring = new Border { Child = body, CornerRadius = new CornerRadius(15), BorderThickness = new Thickness(2) };
+        var shell = Ui.Card(ring); shell.Padding = new Thickness(0); shell.Height = CardHeight;
+        hit.CornerRadius = new CornerRadius(14);
         return new(task, shell, ring, box, image, url, key);
     }
 

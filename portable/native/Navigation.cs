@@ -7,15 +7,17 @@ internal sealed partial class Studio
 {
     private void DropWorkspace(){
         updateWork?.Cancel();
-        CloseEditor();composer?.Retire();composer=null;gallery=null;work=null;lastReminder=DateTime.MinValue;
+        CloseEditor();ClearSheets();composer?.Retire();composer=null;gallery=null;work=null;lastReminder=DateTime.MinValue;
     }
     private void Back(){
+        if(stack.Count>0){Dismiss();return;}
         if(page=="recovery"){LeaveRecovery();return;}
         if(page is "events" or "reminderAdmin")Navigate("distribution");
         else if(page is "providers" or "distribution" or "backup" or "sync" or "updates") Navigate("settings");
         else Navigate(IsAdmin?"home":"login");
     }
     private void SetPage(FrameworkElement content){
+        ClearSheets();
         if(overlay.Visibility==Visibility.Visible)CloseEditor();
         if(body.Child!=content)body.Child=content;
         ViewerUi.Hint(logo,U("在浏览器中打开绘坊 Windows 版的 GitHub 仓库","Open Pictelier for Windows on GitHub")+" · "+WindowsFeed.Repository);
@@ -55,14 +57,16 @@ internal sealed partial class Studio
             if(name is not ("help" or "recovery")&&!IsAdmin)name="login";
             if(name=="recovery"&&fatal)return;
             if(name=="login"&&IsAdmin)name="account";
-            page=name;
-            SetPage(name switch{
+            if(stack.Any(item=>item.Route==name)&&page!=name){while(page!=name&&stack.Count>0)PopSheet();return;}
+            FrameworkElement view=name switch{
                 "home"=>HomeView(),"login"=>LoginView(),"settings"=>PreferencesView(),"updates"=>UpdatesView(),
                 "recovery"=>RecoveryView(),
                 "account"=>AccountView(),"providers"=>new ProviderPage(this),"distribution"=>new DistributionPage(this),
                 "events"=>new UsageEvents(this),"reminderAdmin"=>new ReminderAdmin(this),
                 "backup"=>new BackupPage(this),"sync"=>new SyncPage(this),"announcements"=>AnnouncementView(),
-                "help"=>HelpView(),_=>throw new ArgumentException("无法打开该页面。")});
+                "help"=>HelpView(),_=>throw new ArgumentException("无法打开该页面。")};
+            if(name is not ("home" or "login") && connected && IsAdmin)ShowSheet(name,view);
+            else {page=name;SetPage(view);}
         }catch(Exception error){Notify(error.Message,true);}
     }
     private Grid HomeView(){
@@ -72,16 +76,20 @@ internal sealed partial class Studio
         gallery=new Gallery(this);composer=new Composer(this);Grid.SetRow(composer,1);
         surface.Children.Add(gallery);surface.Children.Add(composer);work=surface;return surface;
     }
-    public void RefreshGallery()=>gallery?.Refresh();
-    public void ShowDetail(string id){if(!connected||!IsAdmin)return;page="detail";SetPage(new DetailPage(this,id));}
+    public void RefreshGallery(bool newTask=false){if(newTask)gallery?.Refresh();else gallery?.RefreshInPlace();}
+    public void ShowDetail(string id){if(!connected||!IsAdmin)return;ShowSheet("detail",new DetailPage(this,id));}
     public void Reuse(JsonObject task){Navigate("home");if(composer!=null)_=Run(()=>composer.ReuseAsync(task));}
     public void AddReference(byte[] bytes,string name){Navigate("home");if(composer!=null)_=Run(()=>composer.AddReferenceAsync(bytes,name));}
     public void AddEditedReference(EditResult edit,string name){Navigate("home");if(composer!=null)_=Run(()=>composer.AddEditedReferenceAsync(edit,name));}
     public void ShowEditor(FrameworkElement surface){
         if(!IsAdmin||!connected)throw new InvalidOperationException("请先登录管理员账户。");
-        Localize.Apply(surface);overlay.Child=surface;overlay.Visibility=Visibility.Visible;main.Visibility=Visibility.Collapsed;
+        editorOrigin=Focused();Localize.Apply(surface);overlay.Child=surface;overlay.Visibility=Visibility.Visible;desktopSurface.Visibility=Visibility.Collapsed;
     }
-    public void CloseEditor(){overlay.Visibility=Visibility.Collapsed;overlay.Child=null;main.Visibility=Visibility.Visible;}
+    public void CloseEditor(){
+        if(overlay.Visibility!=Visibility.Visible)return;
+        overlay.Visibility=Visibility.Collapsed;overlay.Child=null;desktopSurface.Visibility=Visibility.Visible;
+        RestoreFocus(editorOrigin);editorOrigin=null;
+    }
     private FrameworkElement LoginView(){
         var title=Ui.Text("管理员登录",26,true);
         var input=new PasswordBox{PlaceholderText=Localize.T("输入管理员密码"),MaxLength=2048,PasswordRevealMode=PasswordRevealMode.Peek};
