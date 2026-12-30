@@ -1,15 +1,16 @@
-# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> Pictelier for Windows · 0.3.66.30 R5
+# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> Pictelier for Windows · 0.3.66.30 R6
 
 [![简体中文](https://img.shields.io/badge/简体中文-Readme-lightgrey)](README.md) [![English](https://img.shields.io/badge/English-Current-blue)](README.en.md)
 
 Pictelier is a portable AI image and video studio for Windows. Create and edit in a native WinUI 3 workspace, keep your gallery and task history on your own computer, and optionally open the same gallery to phones and other devices through the bundled web service.
 
-**[Download Windows x64](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.30-win.5/Pictelier-0.3.66.30-Windows-x64.zip)** · [Latest release](https://github.com/EttijBaqaee/Pictelier-Windows/releases/latest) · [Full guide (Chinese)](portable/使用说明.txt) · [Docker / 1Panel edition](https://github.com/EttijBaqaee/pictelier)
+**[Download Windows x64](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.30-win.6/Pictelier-0.3.66.30-Windows-x64.zip)** · [Latest release](https://github.com/EttijBaqaee/Pictelier-Windows/releases/latest) · [Full guide (Chinese)](portable/使用说明.txt) · [Docker / 1Panel edition](https://github.com/EttijBaqaee/pictelier)
 
 > Choose the **Windows-x64** ZIP, not GitHub's automatic source archives. No separate Docker, Node.js or WebView2 installation is needed. No models, provider credentials or credits are included. Generation requests go to the provider you configure and may incur charges.
 
-## What's new in 0.3.66.30 R5
+## What's new in 0.3.66.30 R6
 
+- **Web gallery:** the floating composer now has a denser frosted background. Browse, scroll and select works on either side. The last row and page controls can scroll fully above the composer, even with references or multi-select active.
 - Native WinUI 3 gallery cards adapt to one, two or three columns. Select multiple works and append outputs without losing a draft. The composer has dedicated space, settings have four tabs and expanded web sync details no longer overlap search or pagination.
 - The receiver separates sender hours, active schedule and unsaved changes. Refresh hours without transferring media. Daily hours are fixed in UTC and converted to your browser or Windows time zone. Existing grants retain their original hours.
 - Progress identifies direction and the masked peer. If a stale connection is still held, the receiver backs off and resumes verified progress. Restart transfers that already failed on an older build manually.
@@ -85,8 +86,8 @@ To recover after reinstalling Windows, work on a copy of a complete offline data
 Get-FileHash .\Pictelier-0.3.66.30-Windows-x64.zip -Algorithm SHA256
 ```
 
-Compare the result with [SHA256SUMS.txt](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.30-win.5/SHA256SUMS.txt). This x64 build is unsigned. The reference environment is Windows 11 24H2. Other desktop Windows versions have not been individually verified. Media playback and codecs depend on system components.
+Compare the result with [SHA256SUMS.txt](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.30-win.6/SHA256SUMS.txt). This x64 build is unsigned. The reference environment is Windows 11 24H2. Other desktop Windows versions have not been individually verified. Media playback and codecs depend on system components.
 
-The [matching source bundle](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.30-win.5/Pictelier-0.3.66.30-Windows-source.zip) comes from `v0.3.66.30-win.5` in this Windows repository. It includes the web app, server, native desktop app, local service manager and updater, but no Docker release workflows.
+The [matching source bundle](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.30-win.6/Pictelier-0.3.66.30-Windows-source.zip) comes from `v0.3.66.30-win.6` in this Windows repository. It includes the web app, server, native desktop app, local service manager and updater, but no Docker release workflows.
 
 Released under [AGPL-3.0-only](LICENSE). See [NOTICE](NOTICE) for upstream attributions and font licenses. Offer corresponding source to network users of modified versions as required by the license. The separate [FFmpeg](https://ffmpeg.org/) executable is LGPLv3+; the program ZIP includes notices, the [source snapshot](https://github.com/FFmpeg/FFmpeg/tree/c9f829d6537c35a5754b54464cc884e3ad4b69ac), [build scripts](https://github.com/FFmpeg-Builds/FFmpeg-Builds/tree/a6222845551dbde93de4ada2df6b9e3b0057830a) and dependency information in `licenses/ffmpeg/`. Other components retain their respective licenses.

@@ -12,7 +12,7 @@ using System.Threading;
 
 namespace Pictelier.Update {
     internal static class UpdateFixture {
-        private const string Old="v0.3.66.30-win.3", Next="v0.3.66.30-win.5";
+        private const string Old="v0.3.66.30-win.5", Next="v0.3.66.30-win.6";
         private static readonly string Self=Assembly.GetExecutingAssembly().Location;
         private static readonly string[] Parts={"core/portable/Updater.exe","core/portable/Device.exe","core/portable/manager.mjs","core/portable/config.mjs","core/portable/recovery.mjs",
             "core/desktop/Pictelier.exe","core/desktop/Pictelier.dll","core/desktop/App.xbf","core/desktop/Pictelier.pri","core/desktop/App.ico","core/desktop/Icon.png",
