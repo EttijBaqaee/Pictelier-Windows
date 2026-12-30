@@ -1,10 +1,10 @@
-# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> 绘坊 · Pictelier Windows · 0.3.66.30 R3
+# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> 绘坊 · Pictelier Windows · 0.3.66.30 R5
 
 [![简体中文](https://img.shields.io/badge/简体中文-当前页面-blue)](README.md) [![English](https://img.shields.io/badge/English-Readme-lightgrey)](README.en.md)
 
 绘坊 Windows 版是一款可在自己电脑上运行的 AI 图像与视频创作工作台。解压后双击启动，在原生 WinUI 3 界面中创作、编辑和管理作品。任务记录、图片与视频保存在你指定的目录，也可以开启网页服务，让手机和其他设备访问同一座作品墙。
 
-**[下载 Windows x64 便携版](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.30-win.3/Pictelier-0.3.66.30-Windows-x64.zip)** · [最新发布](https://github.com/EttijBaqaee/Pictelier-Windows/releases/latest) · [使用说明](portable/使用说明.txt) · [Docker / 1Panel 版](https://github.com/EttijBaqaee/pictelier)
+**[下载 Windows x64 便携版](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.30-win.5/Pictelier-0.3.66.30-Windows-x64.zip)** · [最新发布](https://github.com/EttijBaqaee/Pictelier-Windows/releases/latest) · [使用说明](portable/使用说明.txt) · [Docker / 1Panel 版](https://github.com/EttijBaqaee/pictelier)
 
 > 下载带有 **Windows-x64** 的 ZIP。GitHub 自动生成的 **Source code** 是源码，不能直接启动。无需另装 Docker、Node.js 或 WebView2。程序不含模型、额度或服务商密钥；生成请求会发送到你配置的服务商，可能产生费用。
 
@@ -21,7 +21,11 @@
 支持多供应商接口、参考图、蒙版和标注、任务复用、收藏与归档、使用码分发、备份合并与跨实例同步。实际生成能力取决于接口和模型。需要在启动服务前调整端口或数据目录时，可先运行 `Settings.exe`。
 
 <a id="changes"></a>
-## 0.3.66.30 R3 更新说明
+## 0.3.66.30 R5 更新说明
+
+- 原生 WinUI 3 横向作品卡支持一至三列自适应、框选、复用和追加参考图。创作区独立占位，设置分为四个页签。网页展开同步详情后，分页、搜索和创作卡不再相互遮挡。
+- 接收端独立显示发送端允许时段、本机生效计划和待保存修改。刷新时段不启动传输。时段按 UTC 固定，桌面跟随系统时区，网页跟随浏览器时区；兼容旧配对，不需要调整数据库。
+- 进度显示收发方向、对方短指纹和触发方式。遇到旧连接仍占用时会退避等待，按已校验的进度恢复。旧版已失败的同步需手动重新发起。
 
 作品详情、设置和管理工具现在以原生卡片浮在作品墙上。点 ×、遮罩或按 Esc 逐层关闭，保留原工作区、浏览位置和草稿。详情的媒体和操作栏不会随长提示词滚走，左右键切图，窄窗口改为上下排列。
 
@@ -96,7 +100,7 @@ HTTP 本身不加密。只在可信网络开放服务；对外访问请配置 HT
 <a id="verify"></a>
 ## 下载校验与系统要求
 
-在下载目录的 PowerShell 中运行以下命令，与 [SHA256SUMS.txt](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.30-win.3/SHA256SUMS.txt) 的同名条目核对：
+在下载目录的 PowerShell 中运行以下命令，与 [SHA256SUMS.txt](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.30-win.5/SHA256SUMS.txt) 的同名条目核对：
 
 ```powershell
 Get-FileHash .\Pictelier-0.3.66.30-Windows-x64.zip -Algorithm SHA256
@@ -107,7 +111,7 @@ Get-FileHash .\Pictelier-0.3.66.30-Windows-x64.zip -Algorithm SHA256
 <a id="source"></a>
 ## 构建与许可
 
-- [0.3.66.30 R3 配套源码包](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.30-win.3/Pictelier-0.3.66.30-Windows-source.zip) · [Windows 发行记录](https://github.com/EttijBaqaee/Pictelier-Windows/releases)
-- 配套源码包从本 Windows 仓库的 `v0.3.66.30-win.3` 制作，包含网页、服务端、原生桌面、本地服务管理和更新器，不含 Docker 发布工作流。
+- [0.3.66.30 R5 配套源码包](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.30-win.5/Pictelier-0.3.66.30-Windows-source.zip) · [Windows 发行记录](https://github.com/EttijBaqaee/Pictelier-Windows/releases)
+- 配套源码包从本 Windows 仓库的 `v0.3.66.30-win.5` 制作，包含网页、服务端、原生桌面、本地服务管理和更新器，不含 Docker 发布工作流。
 - 采用 [AGPL-3.0-only](LICENSE)。原始 MIT 许可、作者和字体归属见 [NOTICE](NOTICE)。如通过网络向用户提供修改版，请按许可向用户提供该版本的对应源码。
 - 视频封面使用独立的 [FFmpeg](https://ffmpeg.org/)（LGPLv3+）。程序包 `licenses/ffmpeg/` 提供许可、源码快照、构建脚本及依赖来源：[对应源码](https://github.com/FFmpeg/FFmpeg/tree/c9f829d6537c35a5754b54464cc884e3ad4b69ac) · [构建配方](https://github.com/FFmpeg-Builds/FFmpeg-Builds/tree/a6222845551dbde93de4ada2df6b9e3b0057830a)。其他组件按各自许可证分发。

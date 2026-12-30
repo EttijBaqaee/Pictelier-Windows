@@ -5,7 +5,7 @@ internal sealed partial class DetailPage : UserControl
     private readonly Studio app;
     private readonly string id, route;
     private readonly DispatcherTimer poll = new() { Interval = TimeSpan.FromSeconds(2) };
-    private readonly Grid layout = new() { ColumnSpacing = 16, RowSpacing = 10, Margin = new Thickness(14, 12, 14, 14) };
+    private readonly Grid layout = new() { ColumnSpacing = 18, RowSpacing = 10, Margin = new Thickness(16, 10, 16, 16) };
     private readonly Border preview = new() { Child = Ui.Text("正在读取作品…", 14, false, true) };
     private readonly ScrollViewer inspector = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch,
         HorizontalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
@@ -14,7 +14,7 @@ internal sealed partial class DetailPage : UserControl
     private readonly StackPanel timeline = Ui.Stack();
     private readonly StackPanel assetInfo = Ui.Stack();
     private readonly StackPanel notices = Ui.Stack();
-    private readonly ViewerWrap actions = new();
+    private readonly Grid actions = new() { RowSpacing = 6, ColumnSpacing = 8 };
     private readonly TextBlock status = Ui.Text("正在加载…", 14, true);
     private readonly TextBlock subtitle = Ui.Text("", 13, false, true);
     private readonly TextBlock feedback = Ui.Text("", 13);
@@ -44,7 +44,7 @@ internal sealed partial class DetailPage : UserControl
         var info = Ui.Stack(header, progress, feedback, notices, data, assetInfo, history);
         info.Margin = new Thickness(1, 1, 10, 12);
         inspector.Content = Ui.ScrollBody(info);
-        var footer = new ScrollViewer { Content = actions, MaxHeight = 78, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        var footer = new ScrollViewer { Content = actions, MaxHeight = 132, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollMode = ScrollMode.Disabled, HorizontalContentAlignment = HorizontalAlignment.Stretch };
         side = ViewerUi.Rows((inspector, true), (new Border { Height = 1, Background = ViewerUi.Tint(34, 135, 142, 160) }, false), (footer, false));
         side.RowSpacing = 8;
@@ -52,9 +52,9 @@ internal sealed partial class DetailPage : UserControl
         layout.Children.Add(side);
         ArrangePanels(false);
         layout.SizeChanged += (_, e) => {
-            bool horizontal = e.NewSize.Width >= 780 || (e.NewSize.Height < 390 && e.NewSize.Width >= 580);
+            bool horizontal = e.NewSize.Width >= 702 || (e.NewSize.Height < 390 && e.NewSize.Width >= 580);
             if (wide != horizontal) ArrangePanels(horizontal);
-            footer.MaxHeight = e.NewSize.Height < 455 && !horizontal ? 39 : 78;
+            footer.MaxHeight = Math.Clamp(e.NewSize.Height * (horizontal ? .4 : .24), 40, 132);
         };
         Content = layout;
         poll.Tick += (_, _) => { poll.Stop(); Reload(); };
@@ -67,7 +67,7 @@ internal sealed partial class DetailPage : UserControl
         wide = horizontal;
         layout.RowDefinitions.Clear(); layout.ColumnDefinitions.Clear();
         layout.RowDefinitions.Add(new() { Height = new GridLength(1.22, GridUnitType.Star) });
-        layout.ColumnDefinitions.Add(new() { Width = new GridLength(1.43, GridUnitType.Star) });
+        layout.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         if (horizontal) layout.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         else layout.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
         Grid.SetColumn(side, horizontal ? 1 : 0);
@@ -169,28 +169,29 @@ internal sealed partial class DetailPage : UserControl
     private void BuildActions(JsonObject task, int count)
     {
         actions.Children.Clear();
+        actions.RowDefinitions.Clear(); actions.ColumnDefinitions.Clear();
+        for (int i=0; i<2; i++) actions.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        for (int i=0; i<3; i++) actions.RowDefinitions.Add(new() { Height = GridLength.Auto });
         bool favorite = task.Flag("isFavorite"), archived = task.Flag("isArchived");
-        bool retry = task.Str("status") == "error" || app.Prefs.Flag("alwaysShowRetryButton");
-        var menu = new MenuFlyout();
-        void Add(string title, Func<CancellationToken, Task> execute, string glyph) {
-            var item = new MenuFlyoutItem { Text = Localize.T(title), Icon = new FontIcon { Glyph = glyph } };
-            item.Click += (_, _) => _ = app.Run(() => MutateAsync(execute));
-            menu.Items.Add(item);
+        Button Place(Button button, int color) {
+            int pos=actions.Children.Count;
+            button.Height=38;button.CornerRadius=new(12);button.HorizontalAlignment=HorizontalAlignment.Stretch;
+            button.BorderThickness=new(0);button.Background=CardStyle.Paint(color,25);button.Padding=new(4,0,4,0);
+            Grid.SetColumn(button,pos%2);Grid.SetRow(button,pos/2);actions.Children.Add(button);return button;
         }
-        if (retry) actions.Children.Add(Ui.Button("重试（回填后确认）", () => Reuse(0), true, "\uE72C"));
-        actions.Children.Add(Ui.Button("复用配置", () => Reuse(0), !retry, "\uE7A7"));
-        actions.Children.Add(Ui.Async(favorite ? "取消收藏" : "收藏", app, () => MutateAsync(ct => FlagAsync("isFavorite", !favorite, ct)), false, favorite ? "\uE735" : "\uE734"));
-        Add(archived ? "取消归档" : "归档", ct => FlagAsync("isArchived", !archived, ct), "\uE7B8");
-        if (count > 1) Add("下载全部", ct => ViewerMedia.ExportAsync(app, [task], ct, message =>
-        {
-            feedback.Text = message;
-            feedback.Visibility = Visibility.Visible;
-        }), "\uE896");
-        menu.Items.Add(new MenuFlyoutSeparator());
-        Add("删除记录…", DeleteAsync, "\uE74D");
-        var more = ViewerUi.Icon(Localize.T("更多操作"), "\uE712", () => { });
-        more.Width = more.Height = 35; more.Flyout = menu;
-        actions.Children.Add(more);
+        bool video=task.Str("taskType")=="video", editable=task.Arr("outputImages").Count>0&&!video;
+        Task Edit(string type)=>MutateAsync(ct=>preview.Child is Viewer view?view.EditOutputAsync(type,ct):Task.CompletedTask);
+        Place(Ui.Button("复用配置",()=>Reuse(0),false,"\uE7A7"),0x3b82f6);
+        Place(Ui.Async("遮罩编辑",app,()=>Edit("mask"),false,"\uE790"),0x3b82f6).IsEnabled=editable;
+        if(video)Place(Ui.Async("下载视频",app,()=>MutateAsync(ct=>{
+            var files=ViewerMedia.Assets(task).Where(f=>f.Output&&f.Video).ToList();
+            var file=files.FirstOrDefault(f=>f.Id==selectedId)??files.FirstOrDefault();
+            return file==null?Task.CompletedTask:ViewerMedia.SaveAsync(app,file,ct);
+        }),false,"\uE896"),0x22c55e).IsEnabled=count>0;
+        else Place(Ui.Async("高级编辑",app,()=>Edit("edit"),false,"\uE70F"),0x22c55e).IsEnabled=editable;
+        Place(Ui.Async("删除记录",app,()=>MutateAsync(DeleteAsync),false,"\uE74D"),0xef4444);
+        Place(CardStyle.ActionIcon(Localize.T(favorite?"取消收藏":"收藏"),CardStyle.Mark.Star,()=>_=app.Run(()=>MutateAsync(ct=>FlagAsync("isFavorite",!favorite,ct))),favorite),favorite?0xeab308:0x94a3b8).Width=double.NaN;
+        Place(CardStyle.ActionIcon(Localize.T(archived?"取消归档":"归档"),CardStyle.Mark.Archive,()=>_=app.Run(()=>MutateAsync(ct=>FlagAsync("isArchived",!archived,ct))),archived),0x94a3b8).Width=double.NaN;
     }
 
     private async Task MutateAsync(Func<CancellationToken, Task> action)
@@ -313,13 +314,25 @@ internal sealed partial class DetailPage : UserControl
     {
         data.Children.Clear();
         string prompt = task.Str("prompt");
-        var title = ViewerUi.Columns((Ui.Text("提示词", 16, true), true), (ViewerUi.Icon(Localize.T("复制提示词"), "\uE8C8", () => app.Copy(prompt)), false));
+        var title = ViewerUi.Columns((Ui.Text("提示词", 12, true, true), true), (ViewerUi.Icon(Localize.T("复制提示词"), "\uE8C8", () => app.Copy(prompt)), false));
         var text = Selectable(prompt.Length == 0 ? "（无提示词）" : prompt);
         text.LineHeight = 23;
         var promptCard = Ui.Stack(title, text); promptCard.Spacing = 5;
-        data.Children.Add(Ui.Card(promptCard));
-        var fields = Ui.Stack(Ui.Text("生成参数", 16, true)); fields.Spacing = 8;
-        Parameters(fields, task.Obj("params"));
+        data.Children.Add(promptCard);
+        var fields = Ui.Stack(Ui.Text("生成参数", 12, true, true)); fields.Spacing = 8;
+        var p = task.Obj("params");
+        if (task.Str("taskType") != "video") {
+            Border Cell(string key, string title) {
+                var (requested,display,changed)=CardStyle.Parameter(task,key);
+                var value=CardStyle.Tag(requested==display?display:$"{requested} | {display}",mismatch:changed);
+                var label=Ui.Text(title,12,false,true);
+                return new Border {Child=ViewerUi.Columns((label,false),(value,true))};
+            }
+            fields.Children.Add(ViewerUi.Columns((Cell("quality","质量"),true),(Cell("size","尺寸"),true)));
+            fields.Children.Add(ViewerUi.Columns((Cell("output_format","输出格式"),true),(Cell("n","数量"),true)));
+            p=p.DeepClone().AsObject(); foreach (var key in new[]{"quality","size","output_format","n"}) p.Remove(key);
+        }
+        Parameters(fields, p);
         int count = task.Arr("outputImages").Count + task.Arr("outputVideos").Count;
         if (count > 0) Field(fields, "实际产出", count + (task.Str("taskType") == "video" ? " 个视频" : " 张图片"));
         Field(fields, "API 配置", task.Str("providerProfileName"));
@@ -328,7 +341,9 @@ internal sealed partial class DetailPage : UserControl
             Field(fields, "模型", task.Str("providerProfileModel"));
             Field(fields, "接口模式", task.Str("providerProfileApiMode"));
         }
-        data.Children.Add(Ui.Card(fields));
+        data.Children.Add(fields);
+        if (task.Str("status")=="error"||app.Prefs.Flag("alwaysShowRetryButton")) data.Children.Add(Ui.Button("重试（回填后确认）",()=>Reuse(0),false,"\uE72C"));
+        if (count>1) data.Children.Add(Ui.Async("下载全部",app,()=>MutateAsync(ct=>ViewerMedia.ExportAsync(app,[task],ct,message=>{feedback.Text=message;feedback.Visibility=Visibility.Visible;})),false,"\uE896"));
         var detail = Ui.Stack(ViewerUi.Columns((Ui.Text("任务信息", 16, true), true), (Ui.Button("复制任务号", () => app.Copy(id)), false)));
         detail.Spacing = 8;
         Field(detail, "任务号", id);

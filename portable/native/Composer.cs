@@ -14,11 +14,11 @@ internal sealed partial class Composer : UserControl
     private readonly string directory;
     private readonly TextBox prompt = new()
     {
-        AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 52, MaxHeight = 108,
-        FontSize = 15, CornerRadius = new CornerRadius(13), Padding = new Thickness(13, 9, 13, 9),
+        AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 48, MaxHeight = 140,
+        FontSize = 14, CornerRadius = new CornerRadius(16), Padding = new Thickness(15, 10, 42, 10), BorderThickness = new(1),
         PlaceholderText = Localize.English ? "Describe your idea…  @ references" : "描述想创作的画面…  输入 @ 引用参考图"
     };
-    private readonly ComboBox mode = new() { MinWidth = 76, ItemsSource = new[] { Localize.T("图像"), Localize.T("视频") }, SelectedIndex = 0 };
+    private readonly Segments mode = new([Localize.T("图片"), Localize.T("视频")], 40, true) { Width = 114 };
     private readonly ComboBox provider = new() { HorizontalAlignment = HorizontalAlignment.Stretch, MinWidth = 56, MaxDropDownHeight = 360 };
     private readonly TextBlock summary = Ui.Text("参数", 13);
     private readonly TextBlock status = Ui.Text("", 13, false, true);
@@ -26,7 +26,7 @@ internal sealed partial class Composer : UserControl
     private readonly StackPanel thumbs = Ui.Row();
     private readonly ScrollViewer strip = new() { HorizontalScrollMode = ScrollMode.Enabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
         VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollMode = ScrollMode.Disabled, Visibility = Visibility.Collapsed };
-    private readonly Button send, parameters, attach, paste, more;
+    private readonly Button send, parameters, attach, more, size;
     private readonly StackPanel controls;
     private readonly List<Reference> references = [];
     private readonly Dictionary<string, string> pending = new();
@@ -55,26 +55,31 @@ internal sealed partial class Composer : UserControl
         this.app = app;
         directory = app.LocalDir;
         attach = IconButton("\uE723", "添加参考图（可拖入或粘贴）", () => _ = app.Run(PickAsync));
-        paste = IconButton("\uE77F", "粘贴参考图或提示词", () => _ = app.Run(() => PasteAsync(Clipboard.GetContent())));
         more = IconButton("\uE712", "草稿与偏好", OpenMore);
         send = Ui.Button("生成图像", () => _ = app.Run(SubmitAsync), true);
         ToolTipService.SetToolTip(send, "提交任务  Ctrl+Enter");
-        send.MinWidth = 90;
-        parameters = Ui.Button("参数", OpenParameters);
+        send.MinWidth = 112; send.Padding = new(10, 0, 10, 0); send.Height = 40;
+        parameters = IconButton("\uE713", "创作参数", OpenParameters);
         summary.TextWrapping = TextWrapping.NoWrap;
         summary.TextTrimming = TextTrimming.CharacterEllipsis;
-        parameters.Content = Ui.Row(new FontIcon { Glyph = "\uE9E9", FontSize = 15 }, summary);
-        parameters.HorizontalAlignment = HorizontalAlignment.Stretch;
+        size = Ui.Button("尺寸", OpenParameters); size.Content = summary; size.Width = 132; size.Height = 40;
+        size.Padding = new(9, 0, 9, 0); size.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         AutomationProperties.SetName(prompt, "提示词");
         AutomationProperties.SetName(mode, "创作类型");
         AutomationProperties.SetName(provider, "节点及模型");
         ToolTipService.SetToolTip(prompt, "按 Enter 换行，Ctrl+Enter 提交；输入 @ 选择参考图。");
         strip.Content = thumbs;
-        var first = Columns((attach, 0), (prompt, 1), (paste, 0));
-        var second = Columns((mode, 0), (provider, 1.25), (parameters, 1), (more, 0), (send, 0));
+        var clear = CardStyle.Flat(CardStyle.L("清空提示词", "Clear prompt"), CardStyle.Icon(CardStyle.Mark.Close, 16, 0xa1a1aa), () => prompt.Text = "", 26);
+        clear.HorizontalAlignment = HorizontalAlignment.Right; clear.VerticalAlignment = VerticalAlignment.Top;
+        clear.Margin = new(0, 10, 10, 0); clear.Visibility = Visibility.Collapsed;
+        prompt.TextChanged += (_, _) => clear.Visibility = Visible(prompt.Text.Length > 0);
+        var first = new Grid { Children = { prompt, clear } };
+        var left = Ui.Row(mode, size, attach, parameters, more); left.Spacing = 6;
+        var second = Columns((CardStyle.Rail(left), 1), (provider, 0), (send, 0));
+        provider.Height = 40; provider.Width = 144;
         mentions.Visibility = Visibility.Collapsed;
         controls = Ui.Stack(strip, mentions, first, second);
-        controls.Spacing = 8;
+        controls.Spacing = 12;
         var line = Columns((progress, 0), (status, 1));
         line.Visibility = Visibility.Collapsed;
         status.MaxLines = 2;
@@ -82,22 +87,28 @@ internal sealed partial class Composer : UserControl
         status.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => line.Visibility = Visible(status.Text.Length != 0));
         var content = Ui.Stack(controls, line);
         content.Spacing = 6;
-        var card = Ui.Card(content);
-        card.Padding = new Thickness(12, 10, 12, 10);
-        card.CornerRadius = new CornerRadius(22);
-        send.CornerRadius = new CornerRadius(17);
-        foreach (var control in new Control[] { mode, provider, parameters, attach, paste, more }) control.CornerRadius = new CornerRadius(12);
-        Content = card;
+        var card = CardStyle.Panel(content, 24, 16);
+        foreach (var control in new Control[] { provider, parameters, attach, size, more, send }) control.CornerRadius = new(12);
+        CardStyle.Theme(card, dark => {
+            card.Background = CardStyle.Paint(dark ? 0x1c1c1f : 0xffffff, 249);
+            card.BorderBrush = CardStyle.Paint(dark ? 0xffffff : 0x18181b, 24);
+            prompt.Background = provider.Background = size.Background = CardStyle.Paint(0xffffff, dark ? (byte)9 : (byte)150);
+            prompt.BorderBrush = provider.BorderBrush = size.BorderBrush = CardStyle.Paint(dark ? 0xffffff : 0x18181b, 24);
+            attach.Background = parameters.Background = more.Background = CardStyle.Paint(dark ? 0xffffff : 0x18181b, 19);
+        });
+        card.Shadow = new ThemeShadow(); card.Translation = new(0, 0, 16);
+        Content = new ScrollViewer { Content = card, HorizontalScrollMode = ScrollMode.Disabled,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
-        MaxWidth = 1120;
+        MaxWidth = 864;
         SizeChanged += (_, e) =>
         {
             bool narrow = e.NewSize.Width < 610;
-            paste.Visibility = Visible(!narrow);
-            summary.MaxWidth = Math.Max(32, (e.NewSize.Width - 268) / 2.25 - 48);
-            second.ColumnDefinitions[2].Width = narrow ? GridLength.Auto : new GridLength(1, GridUnitType.Star);
-            summary.Visibility = Visible(!narrow);
-            parameters.MinWidth = narrow ? 34 : 74;
+            card.CornerRadius = new(narrow ? 16 : 24); card.Padding = new(narrow ? 12 : 16);
+            size.Visibility = Visible(e.NewSize.Width >= 706);
+            mode.Width = narrow ? 98 : 114; provider.Width = narrow ? 106 : 144;
+            send.MinWidth = narrow ? 86 : 112;
+            controls.Spacing = narrow ? 8 : 12;
         };
         mode.SelectionChanged += (_, _) =>
         {
@@ -147,8 +158,8 @@ internal sealed partial class Composer : UserControl
     {
         var button = Ui.Button(label, action);
         button.Content = new FontIcon { Glyph = glyph, FontSize = 17 };
-        button.Width = 36; button.Padding = new Thickness(6);
-        ToolTipService.SetToolTip(button, label);
+        button.Width = button.Height = 40; button.Padding = new(0); button.BorderThickness = new(0);
+        ToolTipService.SetToolTip(button, Localize.T(label));
         return button;
     }
 
@@ -225,10 +236,12 @@ internal sealed partial class Composer : UserControl
             }
             var r = Rules;
             var p = isVideo ? r.VideoParams(VideoDraft) : r.ImageParams(image);
-            summary.Text = isVideo ? $"{Label(p.Str("aspect_ratio"))}  ·  {p.Str("resolution")}  ·  {p.Num("duration")} 秒"
-                : $"{r.Label(p.Str("size"), p.Str("size_tier"))}  ·  {Label(p.Str("quality"))}  ·  {p.Str("output_format").ToUpperInvariant()}  ·  {p.Num("n")} 张";
-            ToolTipService.SetToolTip(parameters, "创作参数  ·  " + summary.Text);
-            prompt.PlaceholderText = Localize.T(isVideo ? "描述镜头、动作与氛围，或拖入参考图…" : "描述想创作的画面，或拖入参考图…");
+            summary.Text = isVideo ? $"{Label(p.Str("aspect_ratio"))} · {p.Str("resolution")} · {p.Num("duration")}s"
+                : Localize.T("尺寸") + "   " + r.Label(p.Str("size"), p.Str("size_tier"));
+            var hint = isVideo ? summary.Text : $"{summary.Text} · {Label(p.Str("quality"))} · {p.Str("output_format").ToUpperInvariant()} · ×{p.Num("n")}";
+            ViewerUi.Hint(size, hint); ViewerUi.Hint(parameters, Localize.T("创作参数") + " · " + hint);
+            attach.IsEnabled = references.Count < r.Limit;
+            prompt.PlaceholderText = isVideo ? CardStyle.L("描述你想生成的视频。可添加参考图。", "Describe your video. You can add references.") : CardStyle.L("描述你想生成的图片。输入 @ 可引用当前参考图。", "Describe an image. Type @ to mention a reference.");
             RenderReferences();
         }
         finally { changing = false; }
@@ -241,13 +254,13 @@ internal sealed partial class Composer : UserControl
         if (busy) return;
         bool configured = selected.Str("id").Length > 0;
         var label = Localize.T(!configured ? "配置节点" : isVideo ? "生成视频" : Layer switch { "mask" => "蒙版编辑", "markup" => "标注编辑", _ => "生成图像" });
-        send.Content = label;
+        send.Content = Ui.Row(CardStyle.Icon(CardStyle.Mark.Send, 16, 0xffffff), Ui.Text(label, 13));
         AutomationProperties.SetName(send, label);
         string? issue = !configured ? null : app.Auth.Flag("submissionsPaused") || app.Auth.Obj("maintenance").Flag("active")
             ? "服务器维护中，暂不接收新任务。" : Rules.InputError(Layer);
         status.Text = Localize.T(issue ?? "");
         send.IsEnabled = initialized && (!configured || (!string.IsNullOrWhiteSpace(prompt.Text) && issue == null));
-        parameters.IsEnabled = configured;
+        size.IsEnabled = parameters.IsEnabled = configured;
     }
 
     private void SetBusy(string? message)

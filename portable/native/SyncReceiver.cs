@@ -33,7 +33,11 @@ internal sealed partial class SyncPage
     private readonly TextBlock connectionInfo = Hint(CheckHint);
     private CancellationTokenSource? connectionCheck;
     private readonly PasswordBox pairCode = new() { MaxLength = 16, PlaceholderText = "16 位，区分大小写" };
-    private readonly ToggleSwitch schedule = new() { Header = "定时同步", OnContent = "已启用", OffContent = "仅手动" };
+    private readonly ToggleSwitch schedule = new() { OnContent = "", OffContent = "", MinWidth = 0, HorizontalAlignment = HorizontalAlignment.Right };
+    private readonly TextBlock sourceWindow = Ui.Text("", 22, true), sourceZone = Hint(""), sourceRules = Hint(""),
+        effectivePlan = Ui.Text("", 15, true), nextPlan = Hint(""), draftPlan = Ui.Text("", 14, true);
+    private FrameworkElement sourceHoursCard = null!, planActions = null!;
+    private Button refreshHours = null!, discardPlan = null!;
     private readonly TextBox hours = new() { MaxLength = 4 }, minutes = new() { MaxLength = 2 }, days = new() { MaxLength = 3 };
     private readonly StackPanel intervalFields = Ui.Stack(), reservationRows = Ui.Stack();
     private readonly TextBlock slotInfo = Hint(""), scope = Hint(""), history = Hint(""), slotWarning = Hint(""), intervalHint = Hint("");
@@ -52,7 +56,7 @@ internal sealed partial class SyncPage
             if (index + 1 != slot) SelectSlot(index + 1);
             else Mark(slotButtons, index);
         });
-        units = Choices(["每 N 小时", "每 N 天"], index =>
+        units = Choices([CardStyle.L("按小时和分钟", "Hours and minutes"), CardStyle.L("按天数", "Days")], index =>
         {
             if (byDays != (index == 1)) { byDays = index == 1; Editing(); }
             Mark(units, index);
@@ -74,29 +78,39 @@ internal sealed partial class SyncPage
             return Task.CompletedTask;
         });
         start = Command("手动同步", StartSlotAsync, true);
-        var savePlan = Command("保存定时计划", token => SaveSlotAsync(SlotEdit.Schedule, token));
+        var savePlan = Command("保存定时计划", token => SaveSlotAsync(SlotEdit.Schedule, token), true);
         savePlan.HorizontalAlignment = start.HorizontalAlignment = pair.HorizontalAlignment = HorizontalAlignment.Stretch;
         startHost = Gate(start);
         savePlanHost = Gate(savePlan);
+        refreshHours = Command(CardStyle.L("刷新时段", "Refresh hours"), RefreshHoursAsync);
+        discardPlan = Ui.Button(CardStyle.L("取消修改", "Discard changes"), () => SelectSlot(slot));
+        planActions = Columns(300, discardPlan, savePlanHost);
+        var timerLabel = CardStyle.L("本机定时同步", "Schedule on this receiver");
+        AutomationProperties.SetName(schedule, timerLabel);
+        sourceHoursCard = Ui.Card(Ui.Stack(
+            Columns(380, Ui.Text(CardStyle.L("发送端允许的定时同步时段", "Scheduled hours set by sender"), 14, true), refreshHours),
+            sourceWindow, sourceZone, sourceRules, effectivePlan, nextPlan));
         pairedControls = Ui.Stack(
-            Ui.Card(Ui.Stack(startHost, cooldownNotice,
-                Hint("手动同步不受定时时段限制，不会保存计划或取消定时预约。来源端忙时最多等待 30 分钟。"),
-                Hint("手动同步成功、增量保存成功或提交待确认后冷却 15 分钟。失败、中止或丢弃不新增冷却。"),
-                Hint("使用独立同步路径时，请将双方升级至 0.3.66.30 或更高版本。"))),
-            Ui.Card(Ui.Stack(schedule, intervalFields, Hint("定时同步只在来源端允许的时段开始。修改计划无需重新配对。"),
-                Hint("来源端有任务时先等待。满 30 分钟、到下一周期或时段结束时跳过本次，以最早者为准。"),
-                history, planNotice, savePlanHost)));
+            Ui.Card(Ui.Stack(Columns(0, Ui.Text(timerLabel, 15, true), schedule), draftPlan, intervalFields,
+                planNotice, planActions, history)),
+            Ui.Card(Ui.Stack(startHost, cooldownNotice, new Expander {
+                Header = CardStyle.L("同步与等待规则", "Sync and waiting rules"), HorizontalAlignment = HorizontalAlignment.Stretch,
+                Content = Ui.Stack(Hint("手动同步不受定时时段限制，不会保存计划或取消定时预约。来源端忙时最多等待 30 分钟。"),
+                    Hint("手动同步成功、增量保存成功或提交待确认后冷却 15 分钟。失败、中止或丢弃不新增冷却。"),
+                    Hint("来源端有任务时先等待。满 30 分钟、到下一周期或时段结束时跳过本次，以最早者为准。"),
+                    Hint("每日按 UTC 固定，夏令时切换后本地时刻会变化。"),
+                    Hint("使用独立同步路径时，请将双方升级至 0.3.66.30 或更高版本。")) })));
         restore = Ui.Button("恢复已保存配置", () => SelectSlot(slot));
         clear = Command("清空槽位", token => SaveSlotAsync(SlotEdit.Clear, token));
         var homepage = Ui.Field("被同步端主页地址", address,
             "保留主页路径（APP_BASE_PATH），不要添加来源 API 前缀、/api 或 /syncserver。");
         var check = Command("检查连接", CheckConnectionAsync);
         address.TextChanging += (_, _) => ResetConnectionCheck();
-        slotForm = Ui.Stack(Columns(0, slotButtons), homepage,
+        slotForm = Ui.Stack(Columns(0, slotButtons), sourceHoursCard, pairedControls, homepage,
             Hint("配对成功后自动获取同步路径。每次手动或定时同步前，服务端会先验证授权再获取路径。仅更改同步前缀无需重新配对。"),
             Columns(480, check, connectionInfo), slotInfo,
             codeField, slotWarning, Ui.Text("来源端授权范围", 14, true), scope,
-            pairedControls, pair, Columns(320, restore, clear));
+            pair, Columns(320, restore, clear));
         slotForm.Visibility = Visibility.Collapsed;
         receiver.Children.Add(Ui.Card(Ui.Stack(receiverTitle, slotForm)));
         foreach (var field in new[] { address, hours, minutes, days })
@@ -199,10 +213,9 @@ internal sealed partial class SyncPage
             lines.Add(Localize.T(reuse ? "来源指纹  " : "原来源指纹  ") + Fingerprint(saved));
         if (saved.Str("sourceVersion") is { Length: > 0 } version) lines.Add(Localize.T("来源端版本：") + version);
         schedule.IsEnabled = !reuse || saved.Flag("automatic", true);
-        if (!schedule.IsEnabled) lines.Add(Localize.T("被同步端已禁止自动同步，仅允许手动同步"));
         if (saved?["latest"] is JsonObject latest)
         {
-            lines.Add(Beijing(Long(latest, "at"), true) + " · " + Trigger(latest) + " · " + Localize.T(latest.Str("message")));
+            lines.Add(LocalStamp(Long(latest, "at"), true) + " · " + Trigger(latest) + " · " + Localize.T(latest.Str("message")));
             lines.Add("Pictelier-Sync/2 · " + latest.Str("id"));
         }
         slotInfo.Text = string.Join("\n", lines);
@@ -216,8 +229,21 @@ internal sealed partial class SyncPage
         scope.Text = reuse && saved != null ? Localize.T(Scope(saved)) + (saved.Flag("includeUsers")
             ? Localize.T("。保留作品原归属。只导入有作品的使用码，默认停用且未授权节点。") : "")
             : Localize.T("由来源端签发的配对码决定，可能包含使用码及用户作品。");
-        pairedControls.Visibility = Show(reuse);
-        intervalFields.Visibility = Show(schedule.IsOn);
+        sourceHoursCard.Visibility = pairedControls.Visibility = Show(reuse);
+        sourceWindow.Text = reuse && saved != null ? WindowText(saved) : "";
+        sourceZone.Text = Zone;
+        sourceRules.Text = !schedule.IsEnabled ? CardStyle.L("发送端已关闭自动同步，以上时段暂不生效。", "The sender allows manual sync only. These hours are inactive.")
+            : CardStyle.L("仅限制定时同步的开始时间，不含结束时刻。手动同步不受此限制。", "Only scheduled starts are restricted. End time excluded. Manual sync is unaffected.");
+        bool timed = reuse && schedule.IsEnabled && saved.Flag("enabled");
+        effectivePlan.Text = CardStyle.L("本机当前生效：", "Active on this receiver: ") + Cadence(timed ? saved?["interval"] : null);
+        nextPlan.Visibility = Show(timed && Long(saved, "nextAt") > 0);
+        nextPlan.Text = Localize.T("下次计划：") + LocalStamp(Long(saved, "nextAt"));
+        draftPlan.Visibility = Show(changed && reuse);
+        draftPlan.Text = CardStyle.L("待保存：", "Unsaved: ") + (error != null ? CardStyle.L("请检查间隔", "Check the interval") :
+            schedule.IsOn ? Cadence(interval) : CardStyle.L("关闭定时同步", "Turn off scheduled sync"));
+        planActions.Visibility = Show(reuse && (changed || stale));
+        discardPlan.Content = stale ? Localize.T("恢复已保存配置") : CardStyle.L("取消修改", "Discard changes");
+        intervalFields.Visibility = Show(schedule.IsEnabled && schedule.IsOn);
         daily.Visibility = Show(byDays);
         hourly.Visibility = Show(!byDays);
         intervalHint.Text = Localize.T(error ?? "最短间隔 15 分钟。");
@@ -228,8 +254,6 @@ internal sealed partial class SyncPage
         planNotice.Visibility = Show(planNotice.Text.Length > 0);
         savePlanHost.IsEnabled = reuse && schedule.IsEnabled && !stale && changed && error == null;
         lines.Clear();
-        if (reuse && saved?["schedule"] != null) lines.Add(Localize.T("已保存计划：") + Plan(saved));
-        if (reuse && Long(saved, "nextAt") > 0) lines.Add(Localize.T("下次计划：") + Beijing(Long(saved, "nextAt")));
         if (Long(saved, "lastAt") > 0)
         {
             string result = saved.Str("result") switch
@@ -238,14 +262,14 @@ internal sealed partial class SyncPage
                 "unconfirmed" => "待核对", "discarded" => "已丢弃本次下载", "skipped" => "等待已截止，已跳过本次同步",
                 _ => "未完成"
             };
-            lines.Add(Localize.T("上次定时或预约同步：") + Beijing(Long(saved, "lastAt")) + "  ·  " + Localize.T(result));
+            lines.Add(Localize.T("上次定时或预约同步：") + LocalStamp(Long(saved, "lastAt")) + "  ·  " + Localize.T(result));
         }
         history.Text = string.Join("\n", lines);
         history.Visibility = Show(lines.Count > 0);
         var label = Localize.T(reuse ? "重新配对" : "配对");
         pair.Content = label;
         AutomationProperties.SetName(pair, label);
-        restore.Visibility = Show(saved != null && (!reuse || edited));
+        restore.Visibility = Show(saved != null && !reuse);
         clear.Visibility = Show(saved != null);
     }
 
@@ -261,7 +285,7 @@ internal sealed partial class SyncPage
         cooldownUntil = CooldownUntil(saved);
         startHost.IsEnabled = Reuse && saved?["reservation"].Flag("manual") != true && cooldownUntil == 0;
         cooldownNotice.Visibility = Show(cooldownUntil > 0);
-        cooldownNotice.Text = cooldownUntil == 0 ? "" : Localize.T("下次可手动同步：") + Beijing(cooldownUntil, seconds: true);
+        cooldownNotice.Text = cooldownUntil == 0 ? "" : Localize.T("下次可手动同步：") + LocalStamp(cooldownUntil, seconds: true);
     }
 
     private string? Interval(out JsonObject? interval)
@@ -335,6 +359,30 @@ internal sealed partial class SyncPage
             throw new InvalidOperationException("请填写来源端生成的 16 位配对码，注意区分大小写。");
         return saved != null && Paired(saved) && value == saved.Str("address") ? SavedConfig(saved)
             : new JsonObject { ["slot"] = slot, ["address"] = value, ["enabled"] = false };
+    }
+
+    private async Task RefreshHoursAsync(CancellationToken token)
+    {
+        if (slotWriting || Active || cancelling || !Reuse || Saved is not JsonObject current) return;
+        slotWriting = true;
+        slotFeed.Refresh();
+        UpdateEnabled();
+        try
+        {
+            var data = await app.Api.PostAsync(SyncApi + "refresh-policy", SavedConfig(current), token);
+            token.ThrowIfCancellationRequested();
+            SetSlots(data.AsArray()); // Keep the draft's original revision, even if the sender changed its policy.
+            app.Notify(CardStyle.L("已刷新发送端时段", "Sender hours refreshed"));
+        }
+        catch (Exception ex) when (!token.IsCancellationRequested)
+        {
+            app.Notify(CardStyle.L("刷新失败，仍显示上次获取的时段。", "Refresh failed. Still showing the last known hours. ") + Localize.T(ex.Message), true);
+        }
+        finally
+        {
+            slotWriting = false;
+            if (!token.IsCancellationRequested) { slotFeed.Refresh(); UpdateEnabled(); }
+        }
     }
 
     private async Task SaveSlotAsync(SlotEdit edit, CancellationToken token)
@@ -490,7 +538,7 @@ internal sealed partial class SyncPage
     }
 
     private static string ReservationTime(JsonObject order) => Long(order, "busyUntil") > 0
-        ? Localize.T("来源端有任务，最晚等到 ") + Beijing(Long(order, "busyUntil")) : Localize.T("已预约同步：") + Beijing(Long(order, "at"));
+        ? Localize.T("来源端有任务，最晚等到 ") + LocalStamp(Long(order, "busyUntil")) : Localize.T("已预约同步：") + LocalStamp(Long(order, "at"));
 
     private void PaintReservations()
     {

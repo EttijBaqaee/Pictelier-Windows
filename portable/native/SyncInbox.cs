@@ -26,8 +26,7 @@ internal sealed partial class SyncPage
         {
             bool unread = !message.Flag("read");
             var kind = message.Str("reason");
-            var side = Localize.T(kind == "channel-source" ? "接收端槽位" : "槽位");
-            var title = Localize.T("跨实例同步") + $"  ·  {side} {message.Num("slot")}" + (unread ? Localize.T("  ·  未读") : "");
+            var title = Localize.T("跨实例同步") + "  ·  " + SlotLabel(message.Num("slot"), kind == "channel-source") + (unread ? Localize.T("  ·  未读") : "");
             string reason = kind switch
             {
                 "channel-source" => "接收端已通过主页验证，但无法访问本机同步服务。接收端已自动关闭此槽位的定时同步。请检查本机同步路径和反向代理。",
@@ -39,7 +38,7 @@ internal sealed partial class SyncPage
                 _ => "无法连接来源端。请核对来源端开关、地址、版本和网络。定时计划保留。"
             };
             var item = Ui.Stack(Ui.Text(title, 14, unread), Ui.Text(reason),
-                Hint(Beijing(Long(message, "createdAt")) + (message.Flag("resolved") ? Localize.T("  ·  已处理") : "")));
+                Hint(LocalStamp(Long(message, "createdAt")) + (message.Flag("resolved") ? Localize.T("  ·  已处理") : "")));
             if (unread) item.Children.Add(Command("标为已读", token => MarkReadAsync([message.Str("id")], token)));
             inbox.Children.Add(Ui.Card(item));
         }

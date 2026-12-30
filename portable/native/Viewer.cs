@@ -401,6 +401,12 @@ internal sealed partial class Viewer : UserControl
         }
     }
 
+    internal Task EditOutputAsync(string mode, CancellationToken token)
+    {
+        var file = Current is { Output: true, Video: false } ? Current : files.FirstOrDefault(f => f.Output && !f.Video);
+        return file == null ? Task.CompletedTask : EditAsync(file, mode, token);
+    }
+
     private async Task EditAsync(ViewerAsset file, string mode, CancellationToken ct)
     {
         var bytes = await app.Api.BytesAsync(ViewerMedia.Required(file), ct);

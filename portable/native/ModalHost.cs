@@ -60,7 +60,7 @@ internal sealed partial class Studio
         if (stack.Count > 0) stack[^1].Layer.Visibility = Visibility.Visible;
         else workspaceLayer.IsEnabled = workspaceLayer.IsHitTestVisible = true;
         if (!restore) return;
-        if (item.Route == "providers") composer?.RefreshProviders();
+        if (item.Route is "providers" or "settings") composer?.RefreshProviders();
         if (item.Route is "detail" or "backup" or "settings" or "sync") gallery?.RefreshInPlace();
         RestoreFocus(item.Origin);
     }
@@ -93,27 +93,33 @@ internal sealed partial class Studio
             "recovery" => "凭据恢复中心", "message" => "公告", _ => "绘坊 · Pictelier" }), 17);
         heading.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
         var bar = ViewerUi.Columns((parent, false), (heading, true), (close, false));
+        if (route == "settings") {
+            var help = Ui.Button(U("操作指南", "Help"), () => Navigate("help"));
+            bar.Children.Clear();
+            var icon = new Image { Width = 24, Height = 24, Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri("ms-appx:///Icon.png")) };
+            bar = ViewerUi.Columns((icon,false), (heading,true), (help,false), (Ui.Text(WindowsBuild.Display,11,false,true),false), (close,false));
+        }
         bar.Margin = new Thickness(18, 9, 12, 9);
         var line = new Border { Height = 1, Background = ViewerUi.Tint(32, 128, 136, 153) };
         var panel = ViewerUi.Rows((bar, false), (line, false), (host, true));
         panel.Tag = heading;
         panel.TabFocusNavigation = KeyboardNavigationMode.Cycle;
-        var card = new Border { Child = panel, CornerRadius = new(23), BorderThickness = new(1),
+        var card = new Border { Child = panel, CornerRadius = new(24), BorderThickness = new(1),
             Shadow = new ThemeShadow(), Translation = new System.Numerics.Vector3(0, 0, 32),
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         var backdrop = new Border { Background = ViewerUi.Tint(143, 8, 12, 21) };
         var layer = new Grid { Children = { backdrop, card } };
         void PaintCard() {
             bool dark = shell.ActualTheme == ElementTheme.Dark;
-            card.Background = dark ? ViewerUi.Tint(255, 30, 32, 38) : ViewerUi.Tint(255, 248, 249, 252);
+            card.Background = CardStyle.Paint(dark ? 0x1c1c1f : 0xffffff, 249);
             card.BorderBrush = dark ? ViewerUi.Tint(35, 255, 255, 255) : ViewerUi.Tint(205, 255, 255, 255);
         }
         void Fit(double width, double height) {
-            double cap = route switch { "detail" => 1110, "account" or "message" or "help" => 710,
-                "settings" or "updates" or "announcements" or "recovery" => 848,
+            double cap = route switch { "detail" => 896, "settings" => 512, "account" or "message" or "help" => 710,
+                "updates" or "announcements" or "recovery" => 848,
                 "sync" or "backup" or "portable" => 968, _ => 1120 };
-            card.Width = Math.Clamp(width - (width < 700 ? 24 : 64), 0, cap);
-            card.Height = Math.Min(height * (height < 540 ? .96 : .90), route switch {
+            card.Width = Math.Clamp(width - (route is "detail" or "settings" ? 32 : width < 700 ? 24 : 64), 0, cap);
+            card.Height = route == "settings" ? height * .85 : Math.Min(height * (height < 540 ? .96 : .90), route switch {
                 "account" or "message" or "help" => 610, "detail" => 808, _ => 880 });
         }
         layer.ActualThemeChanged += (_, _) => PaintCard(); PaintCard();

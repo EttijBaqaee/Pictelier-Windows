@@ -244,7 +244,7 @@ internal sealed partial class BackupPage : UserControl
             "backup_import" => "覆盖恢复",
             "remote_reset_usage_code" => "清理使用码任务", "remote_reset_admin" => "清理管理员任务",
             "remote_reset_tasks" => "清空全部任务", "remote_reset_all" => "重置服务器",
-            "instance_sync_send" or "instance_sync_receive" => "跨实例同步", _ => "服务器维护"
+            "instance_sync_send" => CardStyle.L("发送作品", "Send works"), "instance_sync_receive" => CardStyle.L("接收作品", "Receive works"), _ => "服务器维护"
         };
         string phaseText = phase switch
         {
@@ -252,8 +252,9 @@ internal sealed partial class BackupPage : UserControl
             "cancelled" => "已停止", "failed" => "失败", _ => "等待中"
         };
         int percent = Math.Clamp(state.Num("progressPercent"), 0, 100);
+        var progressText = op is "instance_sync_send" or "instance_sync_receive" ? SyncPage.ProgressText(state) : $"{percent}%";
         jobTitle.Text = phase is "idle" or "" ? "暂无维护任务"
-            : $"{label} · {(state.Flag("stopping") ? "正在停止" : phaseText)}" + (active ? $"   {percent}%" : "");
+            : $"{label} · {(state.Flag("stopping") ? "正在停止" : phaseText)}" + (active ? "   " + progressText : "");
         progress.Visibility = Visible(active);
         progress.Value = percent;
         string info = state.Str("error");

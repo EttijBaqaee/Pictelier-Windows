@@ -21,6 +21,11 @@ internal sealed partial class Studio : Window
     private readonly Service service;
     private readonly Tray tray;
     private readonly Grid shell=new(),main=new(),header=new();
+    private readonly Border headerSurface=new(){BorderThickness=new(0,0,0,1)};
+    private readonly TextBlock themeCaption=Ui.Text("",12,true);
+    private readonly FontIcon themeIcon=new(){FontSize=15};
+    private Button? appearance;
+    private readonly Border unreadDot=new(){Width=8,Height=8,CornerRadius=new(4),Background=CardStyle.Paint(0xf43f5e),HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Top,IsHitTestVisible=false};
     private readonly Border body=new(),overlay=new(){Visibility=Visibility.Collapsed};
     private readonly InfoBar toast=new(){IsOpen=false,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Top,Margin=new Thickness(20,60,20,0),MaxWidth=740};
     private readonly DispatcherTimer toastTimer=new(){Interval=TimeSpan.FromSeconds(6)},pulse=new(){Interval=TimeSpan.FromSeconds(12)};
@@ -68,13 +73,14 @@ internal sealed partial class Studio : Window
         shell.ActualThemeChanged+=(_,_)=>Paint();Paint();
         main.RowDefinitions.Add(new(){Height=Auto});main.RowDefinitions.Add(new(){Height=Star});
         header.ColumnDefinitions.Add(new(){Width=Star});header.ColumnDefinitions.Add(new(){Width=Auto});
-        header.Padding=new Thickness(18,12,18,12);header.ColumnSpacing=12;
+        header.Padding=new Thickness(16,0,16,0);header.ColumnSpacing=8;header.MaxWidth=1280;header.Height=56;actions.Spacing=4;
         back=Ui.Button("返回",Back,false,"\uE72B");back.Visibility=Visibility.Collapsed;
-        var brand=Ui.Row(new Image{Width=30,Height=30,Source=new BitmapImage(new Uri("ms-appx:///Icon.png"))},Ui.Text("绘坊 · Pictelier",18,true));
+        var brand=Ui.Row(new Image{Width=24,Height=24,Source=new BitmapImage(new Uri("ms-appx:///Icon.png"))},Ui.Text("绘坊 · Pictelier",18,true));
+        CardStyle.Theme(brand,dark=>((TextBlock)brand.Children[1]).Foreground=CardStyle.Paint(dark?0xf4f4f5:0x18181b));
         logo=new HyperlinkButton{NavigateUri=new Uri(WindowsFeed.ProjectUrl),Content=brand,
             Padding=new Thickness(0),HorizontalAlignment=HorizontalAlignment.Left};
         header.Children.Add(Ui.Row(back,logo,status));Grid.SetColumn(actions,1);header.Children.Add(actions);
-        main.Children.Add(header);Grid.SetRow(body,1);main.Children.Add(body);
+        headerSurface.Child=header;main.Children.Add(headerSurface);Grid.SetRow(body,1);main.Children.Add(body);
         MountSurfaces();
         shell.SizeChanged+=(_,args)=>FitHeader(args.NewSize.Width);
         toastTimer.Tick+=(_,_)=>{toast.IsOpen=false;toastTimer.Stop();};
@@ -95,20 +101,17 @@ internal sealed partial class Studio : Window
     }
     private void FitHeader(double width){
         if(width<=0)return;
-        bool compact=width<870;
-        logo.Visibility=width<650||width<995&&back.Visibility==Visibility.Visible?Visibility.Collapsed:Visibility.Visible;
-        status.Visibility=width<1160?Visibility.Collapsed:Visibility.Visible;
-        foreach(var button in actions.Children.OfType<Button>().Prepend(back)){
-            if(button.Content is not StackPanel row||row.Children.LastOrDefault() is not TextBlock text)continue;
-            ToolTipService.SetToolTip(button,text.Text);
-            text.Visibility=compact&&!(button.Tag is string tag&&tag=="signout"&&width>=520)?Visibility.Collapsed:Visibility.Visible;
-            button.Padding=compact?new Thickness(9,5,9,5):new Thickness(11,5,11,5);
-        }
+        if(logo.Content is StackPanel brand)brand.Children[1].Visibility=width<510?Visibility.Collapsed:Visibility.Visible;
+        themeCaption.Visibility=width<640?Visibility.Collapsed:Visibility.Visible;
+        status.Visibility=width>=760&&status.Text!=OnlineStatus?Visibility.Visible:Visibility.Collapsed;
+        actions.Spacing=width<450?0:4;
     }
     private void Paint(){
         bool dark=shell.ActualTheme==ElementTheme.Dark;
-        shell.Background=new SolidColorBrush(dark?Windows.UI.Color.FromArgb(230,24,27,33):Windows.UI.Color.FromArgb(225,245,248,253));
-        header.Background=new SolidColorBrush(dark?Windows.UI.Color.FromArgb(148,34,38,45):Windows.UI.Color.FromArgb(176,255,255,255));
+        shell.Background=CardStyle.Paint(dark?0x09090b:0xfafafa);
+        headerSurface.Background=CardStyle.Paint(dark?0x18181b:0xffffff,232);
+        headerSurface.BorderBrush=dark?CardStyle.Paint(0xffffff,22):CardStyle.Paint(0xe4e4e7);
+        UpdateAppearance();
     }
     public void Start(bool configure,bool hidden){
         forceTray=hidden&&tray.Active;
@@ -239,7 +242,9 @@ internal sealed partial class Studio : Window
             var job=Auth.Obj("maintenance");
             if(signedIn && IsAdmin && job.Str("operation")=="instance_sync_receive" && job.Str("phase")=="completed" &&
                 (previousJob.Flag("active")||previousJob.Str("syncId")!=job.Str("syncId"))) gallery?.RefreshInPlace();
-            status.Text=Auth.Flag("syncActive") ? U("后台同步","Syncing")+$" · {job.Num("progressPercent")}%" : Localize.T(job.Flag("active")?"正在维护":Auth.Flag("submissionsPaused")?"暂停接单":OnlineStatus);
+            status.Text=Auth.Flag("syncActive") ? (job.Str("operation")=="instance_sync_send" ? U("发送中","Sending") : U("接收中","Receiving"))+" · "+SyncPage.ProgressText(job) : Localize.T(job.Flag("active")?"正在维护":Auth.Flag("submissionsPaused")?"暂停接单":OnlineStatus);
+            unreadDot.Visibility=Auth.Num("unreadSyncMessages")>0?Visibility.Visible:Visibility.Collapsed;
+            FitHeader(shell.ActualWidth);
         }
     }
     public async Task RefreshPrefsAsync(){

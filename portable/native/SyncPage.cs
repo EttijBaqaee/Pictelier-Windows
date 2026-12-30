@@ -272,13 +272,32 @@ internal sealed partial class SyncPage : UserControl
     private static long Long(JsonNode? obj, string name) => obj?[name] is JsonValue value &&
         long.TryParse(value.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) ? n : 0;
 
-    private static string Beijing(long ms, bool seconds = false) => ms is > 0 and < 253402272000000
-        ? DateTimeOffset.FromUnixTimeMilliseconds(ms).ToOffset(TimeSpan.FromHours(8))
-            .ToString(seconds ? "yyyy-MM-dd HH:mm:ss" : "yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + " UTC+8" : "—";
+    private static string LocalStamp(long ms, bool seconds = false) => ms is > 0 and < 253402272000000
+        ? DateTimeOffset.FromUnixTimeMilliseconds(ms).ToLocalTime()
+            .ToString(seconds ? "yyyy-MM-dd HH:mm:ss 'UTC'zzz" : "yyyy-MM-dd HH:mm 'UTC'zzz", CultureInfo.InvariantCulture) : "—";
 
-    private static string Fingerprint(JsonNode item)
+    private static string Zone => TimeZoneInfo.Local.Id + " · UTC" + DateTimeOffset.Now.ToString("zzz", CultureInfo.InvariantCulture);
+    private static string ZoneNote => Zone + "\n" + Localize.T("每日按 UTC 固定，夏令时切换后本地时刻会变化。");
+    private static string ShiftClock(string clock, int delta)
     {
-        string value = item.Str("fingerprint");
+        if (!TimeSpan.TryParseExact(clock, @"hh\:mm", CultureInfo.InvariantCulture, out var time)) return "";
+        return TimeSpan.FromMinutes(((int)time.TotalMinutes + delta + 1440) % 1440).ToString(@"hh\:mm", CultureInfo.InvariantCulture);
+    }
+    private static JsonObject UtcHours(string start, string end, int offset) => new()
+    {
+        ["timeZone"] = "UTC", ["window"] = new JsonObject { ["start"] = ShiftClock(start, -offset), ["end"] = ShiftClock(end, -offset) }
+    };
+    private static (string start, string end) LocalHours(JsonNode entry, int offset)
+    {
+        var plan = entry["scheduleUtc"] ?? entry.Obj("schedule");
+        var window = plan.Obj("window");
+        int delta = offset - (plan.Str("timeZone") == "UTC" ? 0 : 480); // Untagged Sync/2 grants only.
+        return (ShiftClock(window.Str("start"), delta), ShiftClock(window.Str("end"), delta));
+    }
+
+    private static string Fingerprint(JsonNode item) => MaskPeer(item.Str("fingerprint"));
+    private static string MaskPeer(string value)
+    {
         // Older servers may return a full digest. Never render it unmasked.
         return Regex.IsMatch(value, @"\A[a-f0-9]{8}(?:…|[a-f0-9]{48})[a-f0-9]{8}\z")
             ? value[..8] + "…" + value[^8..] : "…";
@@ -287,17 +306,18 @@ internal sealed partial class SyncPage : UserControl
     private static string Scope(JsonNode item) => item.Flag("includeUsers")
         ? "管理员作品和使用码用户作品" : "仅管理员作品";
 
-    private static string Plan(JsonNode entry, bool windowOnly = false)
+    private static string WindowText(JsonNode entry)
     {
-        var window = entry.Obj("schedule").Obj("window");
-        string start = window.Str("start"), end = window.Str("end");
+        var (start, end) = LocalHours(entry, (int)DateTimeOffset.Now.Offset.TotalMinutes);
         if (start.Length == 0 || end.Length == 0) return Localize.T("同步时间或允许时段无效");
         if (string.CompareOrdinal(start, end) > 0) end = Localize.English ? end + " (next day)" : "次日 " + end;
-        string range = Localize.English ? $"Scheduled sync window: {start} to {end}  ·  UTC+8" : $"定时同步时段：{start} 至 {end}  ·  UTC+8";
-        if (windowOnly) return range;
-        var interval = entry.Obj("interval");
+        return $"{start} – {end}";
+    }
+    private static string Plan(JsonNode entry) => CardStyle.L("定时同步时段：", "Scheduled sync hours: ") + WindowText(entry) + "  ·  " + Zone;
+    private static string Cadence(JsonNode? interval)
+    {
         int minutes = interval.Num("minutes");
-        string cadence = interval.Str("unit") switch
+        return interval.Str("unit") switch
         {
             "days" => Localize.English ? $"Every {interval.Num("days")} d" : $"每 {interval.Num("days")} 天",
             "hours" when minutes < 60 => Localize.English ? $"Every {minutes} min" : $"每 {minutes} 分钟",
@@ -305,6 +325,5 @@ internal sealed partial class SyncPage : UserControl
             "hours" => Localize.English ? $"Every {minutes / 60} h {minutes % 60} min" : $"每 {minutes / 60} 小时 {minutes % 60} 分钟",
             _ => Localize.T("仅手动同步")
         };
-        return $"{cadence}  ·  {range}";
     }
 }

@@ -1,6 +1,6 @@
-# Pictelier 0.3.66.30 R2 — Windows x64 独立构建
+# Pictelier 0.3.66.30 R5 — Windows x64 独立构建
 
-源码以本 Windows 仓库的 `v0.3.66.30-win.2` 为准，包含网页、服务端和桌面程序，不含 Docker 发布工作流。保留根目录 LICENSE、NOTICE 及第三方许可（AGPL-3.0-only）。此目录是 Windows 开发入口；容器部署请见 [Docker / 1Panel 文档](https://github.com/EttijBaqaee/pictelier)。
+源码以本 Windows 仓库的 `v0.3.66.30-win.5` 为准，包含网页、服务端和桌面程序，不含 Docker 发布工作流。保留根目录 LICENSE、NOTICE 及第三方许可（AGPL-3.0-only）。此目录是 Windows 开发入口；容器部署请见 [Docker / 1Panel 文档](https://github.com/EttijBaqaee/pictelier)。
 
 在可写的 Windows x64 短路径操作，使用 PowerShell 7.2+、系统 Framework64 v4 编译器、官方 .NET SDK 10.0.405 win-x64 ZIP、官方 Node 26.15.1 win-x64 ZIP。解压为下例中的 `sdk`、`node`，源码目录为 `src`；不要在程序或源码里建立缓存和发布输出。SDK 归档 SHA512：`0f6f74b00a3a610520f722ae54ef00fdd5039df797eae23f42ed705a0d7d156759ca4aedbf888f5039d60d75e9a547e330e03e3f73a567a06c519fb09237c282`；Node ZIP SHA256：`d2547f11d5f9b9d227c73ae32ce7c47ea9acfdf1fe77421268909c5e0c37de1e`。
 
@@ -51,7 +51,7 @@ pwsh -NoProfile -File .\src\portable\tests\smoke.ps1 -Source .\out\Pictelier -Sc
 
 ## Windows 版本与更新包
 
-本次发行标签为 `v0.3.66.30-win.3`。核心升版后 Windows 修订号从 1 起算，后续桌面修订只提升 `portable/windows-version.txt` 中的修订号，同步修订用户说明并重新构建。标题、更新检查与安装时的版本握手使用同一个内嵌标签；不要事后改动包内标记。跟进新版核心时，同时更新项目、入口程序集、清单、构建校验及测试版本，重新验证数据库兼容和备份恢复。正式发行应始终单调升版，不能用原标签覆盖已有内容。
+当前发行标签为 `v0.3.66.30-win.5`。核心升版后 Windows 修订号从 1 起算，后续桌面修订只提升 `portable/windows-version.txt` 中的修订号，同步修订用户说明并重新构建。标题、更新检查与安装时的版本握手使用同一个内嵌标签；不要事后改动包内标记。跟进新版核心时，同时更新项目、入口程序集、清单、构建校验及测试版本，重新验证数据库兼容和备份恢复。正式发行应始终单调升版，不能用原标签覆盖已有内容。
 
 ```powershell
 # 只打包干净、从未启动的 build.ps1 输出；请勿使用个人安装目录。

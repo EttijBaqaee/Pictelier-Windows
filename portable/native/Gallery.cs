@@ -2,6 +2,7 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Windows.System;
 using Windows.UI.Core;
+using static Pictelier.CardStyle;
 
 namespace Pictelier;
 
@@ -12,18 +13,21 @@ internal sealed partial class Gallery : UserControl
     private readonly DispatcherTimer poll = new();
     private readonly ScrollViewer scroll = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch,
         HorizontalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-    private readonly Grid wall = new() { ColumnSpacing = 12, RowSpacing = 12 };
-    private const double CardHeight = 316;
+    private readonly Grid wall = new() { ColumnSpacing = 16, RowSpacing = 16, Background = ViewerUi.Tint(0) };
+    private readonly DispatcherTimer clock = new() { Interval = TimeSpan.FromSeconds(1) };
+    private const double CardHeight = 162;
     private readonly TextBox query = new() { PlaceholderText = "搜索提示词、参数、比例、使用码…", MinWidth = 0, MaxLength = 256 };
-    private readonly ComboBox mode = Choice("包含", "排除");
-    private readonly ComboBox kind = Choice("全部类型", "图片", "视频");
+    private readonly Segments mode = new([L("包含", "Include"), L("排除", "Exclude")], 30) { Width = Localize.English ? 122 : 88 };
+    private readonly Segments kind = new([L("全部", "All"), Localize.T("图片"), Localize.T("视频")]);
     private readonly ComboBox status = Choice("全部状态", "已完成", "生成中", "失败");
     private readonly ComboBox sizes = Choice("24 条 / 页", "50 条 / 页", "72 条 / 页");
-    private readonly ToggleButton favorite = Toggle("收藏", "\uE734");
-    private readonly ToggleButton archived = Toggle("归档", "\uE7B8");
-    private readonly ToggleButton conceal = Toggle("隐藏预览", "\uED1A");
-    private readonly ToggleButton codes = Toggle("不含使用码", "\uE77B");
-    private readonly ViewerWrap filters, chips = new(), selection = new();
+    private readonly ToggleButton favorite = Toggle(L("只看收藏", "Favorites"), Mark.Star);
+    private readonly ToggleButton archived = Toggle(L("查看归档记录", "Archived"), Mark.Archive);
+    private readonly ToggleButton conceal = Toggle(L("模糊已加载图片", "Blur previews"), Mark.Hide);
+    private readonly ToggleButton codes = Toggle("", null);
+    private readonly StackPanel chips = Ui.Row(), selection = Ui.Row();
+    private readonly ScrollViewer tagStrip;
+    private readonly Grid filters;
     private readonly Border batchBar;
     private readonly Button cleanup, clearTags;
     private readonly TextBlock totalText = Ui.Text("", 13, false, true);
@@ -34,7 +38,8 @@ internal sealed partial class Gallery : UserControl
     private readonly TextBlock emptyTitle = Ui.Text("", 17, true);
     private readonly TextBox jump = new() { Width = 56, MinWidth = 0, MaxLength = 7, Text = "1", TextAlignment = TextAlignment.Center };
     private readonly Button previous, next, first, last;
-    private readonly ViewerWrap pager, bottomPager;
+    private readonly Border pager, bottomPager;
+    private readonly Button lowerPrevious, lowerNext;
     private readonly TextBlock bottomPage = Ui.Text("", 13, false, true);
     private readonly List<string> tags = new();
     private readonly HashSet<string> selected = new();
@@ -47,19 +52,6 @@ internal sealed partial class Gallery : UserControl
     private int PageSize => sizes.SelectedIndex switch { 0 => 24, 2 => 72, _ => 50 };
     private bool IncludeCodes => app.IsAdmin && codes.IsChecked == true;
     private JsonObject[] Selected => tiles.Where(t => selected.Contains(t.Id)).Select(t => t.Data).ToArray();
-
-    private sealed class Tile(JsonObject data, Border shell, Border ring, CheckBox box, Image thumbnail, string url, string key)
-    {
-        public JsonObject Data { get; } = data;
-        public string Id { get; } = data.Str("id");
-        public Border Shell { get; } = shell;
-        public Border Ring { get; } = ring;
-        public CheckBox Box { get; } = box;
-        public Image Thumbnail { get; } = thumbnail;
-        public string Url { get; } = url;
-        public string Key { get; } = key;
-        public bool Fetching { get; set; }
-    }
 
     public Gallery(Studio app)
     {
@@ -74,9 +66,24 @@ internal sealed partial class Gallery : UserControl
         ViewerUi.Hint(status, "生成状态");
         ViewerUi.Hint(sizes, "每页条数");
         ViewerUi.Hint(jump, "输入页码后按回车");
-        clearTags = ViewerUi.Icon("清空搜索", "\uE711", ClearTags);
-        var add = ViewerUi.Icon("添加搜索标签", "\uE721", Commit);
-        var search = ViewerUi.Columns((mode, false), (query, true), (add, false), (clearTags, false));
+        clearTags = Flat(Localize.T("清空搜索"), Icon(Mark.Close, 16, 0xa1a1aa), ClearTags, 28);
+        var more = Flat(Localize.T("更多操作"), new FontIcon { Glyph = "\uE712", FontSize = 15 }, () => { }, 28);
+        var menu = new MenuFlyout();
+        void Option(string caption, Action run) {
+            var item = new MenuFlyoutItem { Text = Localize.T(caption) };
+            item.Click += (_, _) => run(); menu.Items.Add(item);
+        }
+        Option("全选本页", SelectAll); Option("刷新本页", () => Request(false));
+        foreach (int count in new[] { 24, 50, 72 }) Option(L($"每页 {count} 条", $"{count} per page"), () => sizes.SelectedIndex = count == 24 ? 0 : count == 50 ? 1 : 2);
+        more.Flyout = menu;
+        tagStrip = Rail(chips); tagStrip.Height = 36;
+        query.BorderThickness = new(0); query.Background = Paint(0, 0); query.Padding = new(0, 6, 0, 6);
+        query.Resources["TextControlBackgroundFocused"] = Paint(0, 0);
+        var search = Panel(ViewerUi.Columns((Icon(Mark.Search, 16, 0xa1a1aa), false), (mode, false), (tagStrip, false), (query, true), (clearTags, false), (more, false)));
+        search.Height = 46; search.Padding = new(10, 3, 6, 3);
+        search.SizeChanged += (_, e) => tagStrip.MaxWidth = Math.Max(52, e.NewSize.Width - mode.ActualWidth - 260);
+        query.TextChanged += (_, _) => clearTags.Visibility = tags.Count > 0 || query.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        query.LostFocus += (_, _) => { if (!changing && IsLoaded) Commit(); };
         query.KeyDown += (_, e) => { if (e.Key == VirtualKey.Enter) { e.Handled = true; Commit(); } };
         mode.SelectionChanged += (_, _) => { if (!changing) { DrawTags(); Reset(); } };
         kind.SelectionChanged += (_, _) => Reset();
@@ -88,13 +95,27 @@ internal sealed partial class Gallery : UserControl
         UpdateCodeLabel();
         codes.Click += (_, _) => { DrawTags(); Reset(); };
         conceal.Click += (_, _) => { privacy.Reset(conceal.IsChecked == true); Repaint(); };
-        cleanup = Ui.Async("清除失败任务", app, () => ExclusiveAsync(CleanAsync), false, "\uE74D");
-        var refresh = ViewerUi.Icon("刷新本页", "\uE72C", () => Request(false));
-        filters = new ViewerWrap(favorite, archived, conceal, kind, status, codes, cleanup);
-        var heading = ViewerUi.Columns((Ui.Text("作品墙", 20, true), false), (totalText, true),
-            (Ui.Button("全选本页", SelectAll), false), (refresh, false));
-        var top = Ui.Stack(heading, filters, search, chips, privacyText);
-        top.Spacing = 9;
+        var cleanText = L("一键清除失败任务", "Clear failed tasks");
+        cleanup = Flat(cleanText, Ui.Row(Icon(Mark.Delete, 16, 0xef4444), Ui.Text(cleanText)), () => _ = app.Run(() => ExclusiveAsync(CleanAsync)));
+        cleanup.Foreground = Paint(0xef4444); cleanup.Height = 44; cleanup.CornerRadius = new(12);
+        cleanup.BorderThickness = new(1); cleanup.BorderBrush = Paint(0xef4444, 68);
+        cleanup.HorizontalAlignment = status.HorizontalAlignment = HorizontalAlignment.Stretch;
+        status.Height = 44; status.CornerRadius = new(12); status.BorderThickness = new(1);
+        Theme(status, dark => {
+            status.Background = cleanup.Background = Paint(dark ? 0x18181b : 0xffffff);
+            status.BorderBrush = dark ? Paint(0xffffff, 22) : Paint(0xe4e4e7);
+        });
+        var firstRow = ViewerUi.Columns((favorite, false), (archived, false), (conceal, false), (kind, true));
+        filters = ViewerUi.Columns((codes, true), (status, true), (cleanup, true));
+        filters.RowSpacing = 8; filters.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        SizeChanged += (_, e) => {
+            bool narrow = e.NewSize.Width < 640;
+            if (narrow == (filters.RowDefinitions.Count == 2)) return;
+            if (narrow) { filters.ColumnDefinitions.RemoveAt(2); filters.RowDefinitions.Add(new() { Height = GridLength.Auto }); }
+            else { filters.RowDefinitions.RemoveAt(1); filters.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); }
+            Grid.SetColumn(cleanup, narrow ? 0 : 2); Grid.SetColumnSpan(cleanup, narrow ? 2 : 1); Grid.SetRow(cleanup, narrow ? 1 : 0);
+        };
+        var top = Ui.Stack(firstRow, filters, search, privacyText);
         first = ViewerUi.Icon("首页", "\uE892", () => Go(1));
         previous = ViewerUi.Icon("上一页", "\uE76B", () => Go(page - 1));
         next = ViewerUi.Icon("下一页", "\uE76C", () => Go(page + 1));
@@ -102,30 +123,44 @@ internal sealed partial class Gallery : UserControl
         jump.KeyDown += (_, e) => { if (e.Key == VirtualKey.Enter) { e.Handled = true; Jump(); } };
         sizes.SelectedIndex = 1;
         sizes.SelectionChanged += (_, _) => Reset();
-        pager = new ViewerWrap(first, previous, jump, Ui.Button("跳转", Jump), next, last, sizes);
+        var pagesRow = new ViewerWrap(first, previous, sizes, Ui.Text("跳转", 12, false, true), jump, next, last);
+        var upper = ViewerUi.Columns((totalText, true), (pagesRow, false));
+        upper.SizeChanged += (_, e) => { totalText.Visibility = e.NewSize.Width < 654 ? Visibility.Collapsed : Visibility.Visible; };
+        pager = Panel(upper, 16, 12);
         pager.Visibility = Visibility.Collapsed;
-        bottomPager = new ViewerWrap(Ui.Button("上一页", () => Go(page - 1)), bottomPage, Ui.Button("下一页", () => Go(page + 1)),
-            Ui.Button("回到顶部", () => scroll.ChangeView(null, 0, null, true))) { Visibility = Visibility.Collapsed };
+        lowerPrevious = Ui.Button("上一页", () => Go(page - 1)); lowerNext = Ui.Button("下一页", () => Go(page + 1));
+        bottomPager = Panel(ViewerUi.Columns((bottomPage, true), (lowerPrevious, false), (lowerNext, false),
+            (ViewerUi.Icon(Localize.T("回到顶部"), "\uE74A", () => scroll.ChangeView(null, 0, null, true)), false)), 16, 12);
+        bottomPager.Visibility = Visibility.Collapsed;
         var noResults = Ui.Text("", 13, false, true);
         noResults.TextAlignment = TextAlignment.Center;
         emptyTitle.TextAlignment = TextAlignment.Center;
-        empty = Ui.Stack(new FontIcon { Glyph = "\uEB9F", FontSize = 43, Foreground = ViewerUi.Tint(175) }, emptyTitle, noResults);
+        empty = Ui.Stack(new FontIcon { Glyph = "\uEB9F", FontSize = 60, Foreground = Paint(0x94a3b8, 88) }, emptyTitle, noResults);
+        emptyTitle.FontSize = 14; emptyTitle.Foreground = Paint(0xa1a1aa); emptyTitle.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
         empty.HorizontalAlignment = HorizontalAlignment.Center;
-        empty.Margin = new Thickness(12, 26, 12, 32);
+        empty.Margin = new Thickness(12, 72, 12, 32);
         empty.Visibility = Visibility.Collapsed;
         state.Visibility = Visibility.Collapsed;
         state.HorizontalAlignment = HorizontalAlignment.Center;
         var body = Ui.Stack(top, pager, loading, empty, wall, bottomPager);
-        body.Margin = new Thickness(18, 12, 18, 20);
-        body.MaxWidth = 1760;
+        body.Margin = new Thickness(16, 24, 16, 20);
+        body.MaxWidth = 1248;
+        body.Spacing = 16;
         scroll.Content = Ui.ScrollBody(body);
         scroll.ViewChanged += (_, _) => LoadVisible();
-        wall.SizeChanged += (_, e) => { LayoutWall(e.NewSize.Width); LoadVisible(); };
-        batchBar = Ui.Card(selection);
-        batchBar.Padding = new Thickness(10, 7, 10, 7);
-        batchBar.Margin = new Thickness(14, 4, 14, 4);
+        wall.SizeChanged += (_, _) => LoadVisible();
+        SizeChanged += (_, e) => { LayoutWall(e.NewSize.Width); LoadVisible(); };
+        clock.Tick += (_, _) => {
+            foreach (var tile in tiles)
+                if (tile.Data.Str("status") == "running" && tile.Data.Str("taskType") != "video") tile.Stamp.Text = Duration(tile.Data);
+        };
+        selection.Spacing = 6;
+        batchBar = new Border { Child = selection, CornerRadius = new(26), Background = Paint(0x27272a, 246),
+            BorderThickness = new(1), BorderBrush = Paint(0xffffff, 28), HorizontalAlignment = HorizontalAlignment.Center,
+            Padding = new(6, 4, 6, 4), Margin = new(8, 4, 8, 0), RequestedTheme = ElementTheme.Dark };
         batchBar.Visibility = Visibility.Collapsed;
-        Content = ViewerUi.Rows((scroll, true), (state, false), (batchBar, false));
+        Content = new Grid { Children = { ViewerUi.Rows((scroll, true), (state, false), (batchBar, false)), marquee } };
+        WireSelection();
         poll.Tick += (_, _) => { poll.Stop(); if (!busy && fetch == null) Request(true); };
         Loaded += (_, _) => Activate();
         Unloaded += (_, _) => Deactivate();
@@ -142,20 +177,35 @@ internal sealed partial class Gallery : UserControl
     private static ComboBox Choice(params string[] choices)
     {
         var combo = new ComboBox { MinWidth = 0, CornerRadius = new CornerRadius(8) };
-        foreach (var choice in choices) combo.Items.Add(choice);
+        foreach (var choice in choices) combo.Items.Add(Localize.T(choice));
         combo.SelectedIndex = 0;
         return combo;
     }
 
-    private static ToggleButton Toggle(string title, string glyph) => ViewerUi.Hint(new ToggleButton
+    private static ToggleButton Toggle(string title, Mark? icon)
     {
-        Content = Ui.Row(new FontIcon { Glyph = glyph, FontSize = 14 }, Ui.Text(title, 13)),
-        Padding = new Thickness(10, 5, 10, 5), MinHeight = 34, CornerRadius = new CornerRadius(8)
-    }, title);
+        var button = new ToggleButton { Height = 44, Width = icon == null ? double.NaN : 44,
+            HorizontalAlignment = HorizontalAlignment.Stretch, CornerRadius = new(12), BorderThickness = new(1), Padding = new(0) };
+        if (icon == null) button.Content = Ui.Row(Ui.Text(""));
+        void Style(bool dark) {
+            bool on = button.IsChecked == true;
+            int accent = icon == Mark.Star ? 0xeab308 : 0x3b82f6;
+            int ink = on ? icon == Mark.Star ? 0xeab308 : dark ? 0x93c5fd : 0x2563eb : dark ? 0xa1a1aa : 0x71717a;
+            button.Foreground = Paint(ink);
+            button.Background = on ? Paint(accent, 25) : Paint(dark ? 0x18181b : 0xffffff);
+            button.BorderBrush = on ? Paint(accent, 202) : dark ? Paint(0xffffff, 22) : Paint(0xe4e4e7);
+            button.Resources["ToggleButtonBackgroundChecked"] = Paint(accent, 25);
+            button.Resources["ToggleButtonBorderBrushChecked"] = Paint(accent, 202);
+            button.Resources["ToggleButtonForegroundChecked"] = Paint(ink);
+            if (icon != null) button.Content = Icon(icon == Mark.Hide && on ? Mark.Eye : icon.Value, 20, ink, on && icon != Mark.Hide);
+        }
+        Theme(button, Style); button.Checked += (_, _) => Style(Dark(button)); button.Unchecked += (_, _) => Style(Dark(button));
+        return ViewerUi.Hint(button, title);
+    }
 
     private void UpdateCodeLabel()
     {
-        string label = Localize.T(codes.IsChecked == true ? "含使用码" : "不含使用码");
+        string label = codes.IsChecked == true ? L("已显示使用码", "Showing usage codes") : L("未显示使用码", "Usage codes hidden");
         if (codes.Content is StackPanel row && row.Children.LastOrDefault() is TextBlock text) text.Text = label;
         ViewerUi.Hint(codes, label);
     }
@@ -190,7 +240,7 @@ internal sealed partial class Gallery : UserControl
 
     private void Deactivate()
     {
-        poll.Stop();
+        poll.Stop(); clock.Stop(); EndDrag();
         life?.Cancel(); life?.Dispose(); life = null;
         fetch = null;
         foreach (var tile in tiles) tile.Fetching = false;
@@ -225,7 +275,10 @@ internal sealed partial class Gallery : UserControl
     private void DrawTags()
     {
         chips.Children.Clear();
-        chips.Visibility = tags.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        tagStrip.Visibility = tags.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        clearTags.Visibility = tags.Count > 0 || query.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        query.PlaceholderText = tags.Count > 0 ? L("继续输入并回车添加标签", "Enter another tag") : mode.SelectedIndex == 1 ? L("输入排除标签，回车添加", "Enter a tag to exclude")
+            : L("搜索提示词、使用码、别名、参数、比例、分辨率...", "Search prompts, codes, aliases, parameters, ratios, resolution...");
         foreach (var tag in tags)
         {
             var exclude = mode.SelectedIndex == 1;
@@ -296,14 +349,14 @@ internal sealed partial class Gallery : UserControl
                 hasError = false;
                 Report("");
                 if (!silent || jump.FocusState == FocusState.Unfocused) jump.Text = page.ToString();
-                totalText.Text = $"{total} 条   ·   第 {page} / {pages} 页";
-                bottomPage.Text = $"第 {page} / {pages} 页";
+                totalText.Text = L($"共 {total} 条，每页 {PageSize} 条，第 {page} / {pages} 页", $"{total} tasks · {PageSize} per page · {page} / {pages}");
+                bottomPage.Text = L($"第 {page} / {pages} 页", $"{page} / {pages}");
                 bottomPager.Visibility = pages > 1 ? Visibility.Visible : Visibility.Collapsed;
-                ((Button)bottomPager.Children[0]).IsEnabled = page > 1;
-                ((Button)bottomPager.Children[2]).IsEnabled = page < pages;
+                lowerPrevious.IsEnabled = page > 1;
+                lowerNext.IsEnabled = page < pages;
                 first.IsEnabled = previous.IsEnabled = page > 1;
                 last.IsEnabled = next.IsEnabled = page < pages;
-                pager.Visibility = pages > 1 || total > 24 ? Visibility.Visible : Visibility.Collapsed;
+                pager.Visibility = pages > 1 ? Visibility.Visible : Visibility.Collapsed;
                 Apply(result.Arr("items").OfType<JsonObject>().ToArray());
                 break;
             }
@@ -346,12 +399,9 @@ internal sealed partial class Gallery : UserControl
         foreach (var task in records)
         {
             string id = task.Str("id");
-            var key = string.Join("|", task.Str("updatedAt"), ViewerMedia.Status(task), task.Str("providerProfileName"),
-                task.Str("isFavorite"), task.Str("isArchived"), task.Arr("outputImages").Count, task.Arr("outputVideos").Count,
-                task.Obj("imageThumbnailUrlsById").Count, task.Obj("videoPosterUrlsById").Count, privacy.IsHidden(id),
-                app.Prefs.Flag("showUsageCodeAliasOnTaskCard"), app.Prefs.Flag("alwaysShowRetryButton"));
-            if (old.TryGetValue(id, out var tile) && tile.Key == key) nextTiles.Add(tile);
-            else nextTiles.Add(BuildTile(task, key, tile));
+            if (old.TryGetValue(id, out var tile) && tile.Blurred == privacy.IsHidden(id) &&
+                tile.Alias == app.Prefs.Flag("showUsageCodeAliasOnTaskCard") && JsonNode.DeepEquals(tile.Data, task)) nextTiles.Add(tile);
+            else nextTiles.Add(BuildTile(task, tile));
         }
         if (!tiles.SequenceEqual(nextTiles))
         {
@@ -360,14 +410,15 @@ internal sealed partial class Gallery : UserControl
             tiles.Clear(); tiles.AddRange(nextTiles);
             selected.IntersectWith(tiles.Select(t => t.Id));
             UpdateSelection();
-            LayoutWall(wall.ActualWidth, true);
+            LayoutWall(ActualWidth, true);
         }
+        if (life != null && tiles.Any(t => t.Data.Str("status") == "running")) clock.Start(); else clock.Stop();
         wall.Visibility = tiles.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (tiles.Count == 0)
         {
             bool filtered = tags.Count > 0 || kind.SelectedIndex > 0 || status.SelectedIndex > 0 || favorite.IsChecked == true || archived.IsChecked == true;
-            emptyTitle.Text = filtered ? "没有找到匹配的记录" : "输入提示词，开始创作";
-            ((TextBlock)empty.Children[2]).Text = filtered ? "试试其他标签，或调整筛选条件。" : "生成的图片和视频会出现在这里。";
+            emptyTitle.Text = filtered ? L("没有找到匹配的记录", "No matching records") : L("输入提示词开始生成图片", "Enter a prompt to generate images");
+            empty.Children[0].Visibility = filtered ? Visibility.Collapsed : Visibility.Visible;
             empty.Visibility = Visibility.Visible;
         }
         else { empty.Visibility = Visibility.Collapsed; LoadVisible(); }
@@ -375,7 +426,7 @@ internal sealed partial class Gallery : UserControl
 
     private void LayoutWall(double width, bool force = false)
     {
-        int count = Math.Clamp((int)((width + 12) / 269), 1, 6);
+        int count = width >= 1024 ? 3 : width >= 640 ? 2 : 1;
         if (!force && columns == count) return;
         columns = count;
         wall.ColumnDefinitions.Clear(); wall.RowDefinitions.Clear();
@@ -408,113 +459,12 @@ internal sealed partial class Gallery : UserControl
     {
         try
         {
-            var bitmap = await ViewerMedia.PictureAsync(app, tile.Url, 330, ct);
-            if (!ct.IsCancellationRequested && !privacy.IsHidden(tile.Id)) tile.Thumbnail.Source = bitmap;
+            // Never bind a clear bitmap to a concealed cover, even for one frame.
+            var bitmap = await ViewerMedia.PictureAsync(app, tile.Url, tile.Blurred ? 10 : 330, ct);
+            if (!ct.IsCancellationRequested && tile.Blurred == privacy.IsHidden(tile.Id) && tiles.Contains(tile))
+                tile.Thumbnail.Source = bitmap;
         }
         catch (Exception) { /* Keep the view-original affordance if a preview is absent. */ }
-    }
-
-    private Tile BuildTile(JsonObject task, string key, Tile? old)
-    {
-        string id = task.Str("id");
-        var file = ViewerMedia.Assets(task).FirstOrDefault(a => a.Output);
-        bool hidden = privacy.IsHidden(id);
-        bool running = task.Str("status") == "running", error = task.Str("status") == "error";
-        bool starred = task.Flag("isFavorite"), stored = task.Flag("isArchived");
-        var preview = new Grid { CornerRadius = new CornerRadius(14, 14, 0, 0), Background = ViewerUi.Tint(18, 100, 135, 182) };
-        var image = new Image { Stretch = Stretch.UniformToFill };
-        var url = hidden ? "" : file?.Preview ?? "";
-        if (old != null && old.Url == url && url.Length != 0) image.Source = old.Thumbnail.Source;
-        var hint = ViewerUi.Line(hidden ? "已隐藏预览" : file != null ? "查看原件" : error ? task.Str("error", "生成失败") : ViewerMedia.Status(task), 12, true, 3);
-        hint.TextAlignment = TextAlignment.Center;
-        var center = Ui.Stack(new FontIcon { Glyph = hidden ? "\uED1A" : file != null ? "\uE91B" : error ? "\uE7BA" : "\uE823", FontSize = 25,
-            Foreground = error ? ViewerUi.Tint(220, 221, 88, 88) : ViewerUi.Tint(210) }, hint);
-        center.Margin = new Thickness(9); center.VerticalAlignment = VerticalAlignment.Center; center.Spacing = 5;
-        preview.Children.Add(center);
-        preview.Children.Add(image);
-        image.ImageOpened += (_, _) => center.Visibility = Visibility.Collapsed;
-        if (file?.Video == true && !hidden)
-            preview.Children.Add(new Border { Child = new FontIcon { Glyph = "\uE768", FontSize = 20, Foreground = ViewerUi.Tint(255, 255, 255, 255) },
-                Padding = new Thickness(13), CornerRadius = new CornerRadius(24), Background = ViewerUi.Tint(145, 0, 0, 0),
-                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
-        if (file != null)
-        {
-            int count = task.Arr("outputImages").Count + task.Arr("outputVideos").Count;
-            string badge = file.Video ? "视频" : count > 1 ? $"{count} 张" : file.Size;
-            if (badge.Length > 0)
-            {
-                var text = ViewerUi.Line(badge, 11); text.Foreground = ViewerUi.Tint(255, 255, 255, 255);
-                preview.Children.Add(new Border { Child = text, Background = ViewerUi.Tint(155, 10, 18, 32), CornerRadius = new CornerRadius(5),
-                    Padding = new Thickness(6, 2, 6, 2), Margin = new Thickness(6), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom });
-            }
-        }
-        var box = ViewerUi.Hint(new CheckBox { Content = null, MinWidth = 0, Width = 27, Height = 29, MinHeight = 0,
-            Margin = new Thickness(5, 4, 0, 0), VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Left }, "选择这条记录");
-        box.Click += (_, _) => ToggleSelection(id);
-        var prompt = task.Str("prompt");
-        var title = ViewerUi.Line(string.IsNullOrWhiteSpace(prompt) ? "（无提示词）" : prompt, 14, false, 2);
-        title.VerticalAlignment = VerticalAlignment.Top;
-        var p = task.Obj("params");
-        var provider = task.Str("providerProfileName");
-        var source = task.Str("ownerKind") == "usage_code" ? (app.IsAdmin && app.Prefs.Flag("showUsageCodeAliasOnTaskCard")
-            ? task.Obj("ownerUsageCode").Str("name", task.Str("ownerLabel")) : task.Obj("ownerUsageCode").Str("code", task.Str("ownerLabel"))) : "";
-        var spec = task.Str("taskType") == "video" ? ViewerUi.Join(p.Str("aspect_ratio"), p.Str("resolution"), p.Str("duration") + " 秒")
-            : ViewerUi.Join(p.Str("size") == "auto" ? "自动尺寸" : p.Str("size"), p.Str("output_format").ToUpperInvariant(), task.Str("maskImageId").Length > 0 ? "遮罩" : "");
-        var details = ViewerUi.Join(provider, source, spec, app.IsAdmin ? task.Str("providerProfileModel") : "");
-        var meta = ViewerUi.Hint(ViewerUi.Line(details, 12, true), details);
-        var stamp = ViewerUi.Line(ViewerUi.Join(ViewerMedia.Status(task), running ? ViewerMedia.Elapsed(task) : ViewerMedia.Time(task["createdAt"], true)), 12);
-        if (error || running) stamp.Foreground = error ? ViewerUi.Tint(255, 218, 87, 87) : ViewerUi.Tint(255, 59, 145, 231);
-        var info = ViewerUi.Rows((title, true), (meta, false), (stamp, false));
-        info.RowSpacing = 4; info.Height = 96; info.Margin = new Thickness(12, 9, 12, 8);
-        stamp.Margin = new Thickness(0, 4, 139, 4);
-        if (running) preview.Children.Add(new ProgressBar { Value = Math.Clamp(task.Num("progressPercent"), 0, 100), Height = 4, VerticalAlignment = VerticalAlignment.Bottom });
-        var star = ViewerUi.Icon(starred ? "取消收藏" : "收藏", starred ? "\uE735" : "\uE734", () => Change(task, "isFavorite"));
-        if (starred) star.Foreground = ViewerUi.Tint(255, 232, 162, 26);
-        var store = ViewerUi.Icon(stored ? "取消归档" : "归档", "\uE7B8", () => Change(task, "isArchived"));
-        if (stored) store.Foreground = ViewerUi.Tint(255);
-        var reuse = ViewerUi.Icon(error || app.Prefs.Flag("alwaysShowRetryButton") ? "重试（回填后确认）" : "复用配置", error ? "\uE72C" : "\uE7A7", () => app.Reuse(task));
-        var more = ViewerUi.Icon("更多操作", "\uE712", () => { });
-        var menu = new MenuFlyout();
-        void Option(string text, Action action)
-        {
-            var item = new MenuFlyoutItem { Text = text };
-            item.Click += (_, _) => action();
-            menu.Items.Add(item);
-        }
-        Option("查看详情", () => app.ShowDetail(id));
-        if (file != null)
-        {
-            Option(file.Video ? "查看视频" : "查看大图", () => Viewer.Open(app, task, file.Id, _ => Repaint()));
-            Option(hidden ? "显示此预览" : "隐藏此预览", () => { privacy.Toggle(id); Repaint(); });
-            Option(file.Video ? "下载视频" : "下载原图", () => Invoke(ct => ViewerMedia.SaveAsync(app, file, ct)));
-            if (!file.Video)
-            {
-                Option("复制原图", () => Invoke(ct => ViewerMedia.CopyAsync(app, file, ct)));
-                Option("加入参考", () => Invoke(ct => ViewerMedia.ReferenceAsync(app, file, ct)));
-            }
-        }
-        Option("复制提示词", () => app.Copy(prompt));
-        Option("复制任务号", () => app.Copy(id));
-        Option("删除记录…", () => Change(task, "delete"));
-        more.Flyout = menu;
-        var actions = Ui.Row(star, store, reuse, more); actions.Spacing = 5;
-        var content = ViewerUi.Rows((preview, true), (info, false));
-        var hit = new Button { Background = ViewerUi.Tint(0), BorderThickness = new Thickness(0), Padding = new Thickness(0),
-            Content = content, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch,
-            HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch };
-        ViewerUi.Hint(hit, "查看详情；按住 Ctrl 多选");
-        hit.Click += (_, _) => { if (selected.Count > 0 || Pressed(VirtualKey.Control) || Pressed(VirtualKey.Shift)) ToggleSelection(id); else app.ShowDetail(id); };
-        // Put actions and the checkbox above the card's single keyboard-accessible hit target.
-        var body = new Grid();
-        body.Children.Add(hit);
-        body.Children.Add(box);
-        actions.HorizontalAlignment = HorizontalAlignment.Right; actions.VerticalAlignment = VerticalAlignment.Bottom;
-        actions.Margin = new Thickness(0, 0, 9, 8);
-        body.Children.Add(actions);
-        var ring = new Border { Child = body, CornerRadius = new CornerRadius(15), BorderThickness = new Thickness(2) };
-        var shell = Ui.Card(ring); shell.Padding = new Thickness(0); shell.Height = CardHeight;
-        hit.CornerRadius = new CornerRadius(14);
-        return new(task, shell, ring, box, image, url, key);
     }
 
     private void ToggleSelection(string id)
@@ -542,21 +492,24 @@ internal sealed partial class Gallery : UserControl
         foreach (var tile in tiles)
         {
             var chosen = selected.Contains(tile.Id);
-            tile.Box.IsChecked = chosen;
-            tile.Ring.BorderBrush = ViewerUi.Tint((byte)(chosen ? 240 : 0));
+            tile.Box.Visibility = chosen ? Visibility.Visible : Visibility.Collapsed;
+            tile.Ring.BorderBrush = CardStyle.Paint(0x3b82f6, (byte)(chosen ? 240 : 0));
+            tile.Title.Margin = new(0, 0, (tile.Privacy == null ? 0 : 30) + (chosen ? 24 : 0), 0);
         }
         selection.Children.Clear();
         batchBar.Visibility = selected.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         if (selected.Count == 0) return;
         var current = Selected;
-        selection.Children.Add(Ui.Text($"已选 {current.Length} 条", 14, true));
-        if (selected.Count != tiles.Count) selection.Children.Add(Ui.Button("全选本页", SelectAll));
-        selection.Children.Add(Ui.Button("取消选择", ClearSelection));
-        void Batch(string label, string field) => selection.Children.Add(Ui.Button(label, () => ChangeMany(current, field)));
-        Batch(current.All(t => t.Flag("isFavorite")) ? "取消收藏" : "收藏", "isFavorite");
-        Batch(current.All(t => t.Flag("isArchived")) ? "取消归档" : "归档", "isArchived");
-        Batch("下载全部", "download");
-        Batch("删除…", "delete");
+        void Add(string label, UIElement icon, Action action) => selection.Children.Add(Flat(Localize.T(label), icon, action, 36));
+        Add("取消选择", Icon(Mark.Close, 20, 0xd4d4d8), ClearSelection);
+        var number = Ui.Text(current.Length.ToString(), 14, true); number.MinWidth = 30; number.TextAlignment = TextAlignment.Center;
+        number.Foreground = Paint(0xffffff); selection.Children.Add(number);
+        Add(selected.Count == tiles.Count ? "取消选择" : "全选本页", new FontIcon { Glyph = "\uE762", FontSize = 18, Foreground = Paint(0x60a5fa) }, SelectAll);
+        bool star = current.All(t => t.Flag("isFavorite")), stored = current.All(t => t.Flag("isArchived"));
+        Add(star ? "取消收藏" : "收藏", Icon(Mark.Star, 20, 0xfacc15, star), () => ChangeMany(current, "isFavorite"));
+        Add(stored ? "取消归档" : "归档", Icon(Mark.Archive, 20, 0xcbd5e1, stored), () => ChangeMany(current, "isArchived"));
+        Add("下载全部", new FontIcon { Glyph = "\uE896", FontSize = 18, Foreground = Paint(0x34d399) }, () => ChangeMany(current, "download"));
+        Add("删除…", Icon(Mark.Delete, 20, 0xf87171), () => ChangeMany(current, "delete"));
     }
 
     private void Invoke(Func<CancellationToken, Task> action)

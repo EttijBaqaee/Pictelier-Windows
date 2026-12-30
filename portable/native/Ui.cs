@@ -52,6 +52,7 @@ internal static class Ui
         // Move the page title into the fixed sheet bar, including nested form changes.
         s.Loaded+=(_,_)=>{
             for(DependencyObject? p=s;p!=null;p=VisualTreeHelper.GetParent(p)){
+                if(p is Grid { Tag: "settings-body" })break;
                 if(p is not Grid { Tag: TextBlock barTitle })continue;
                 barTitle.Text=title.Text;title.Visibility=Visibility.Collapsed;break;
             }

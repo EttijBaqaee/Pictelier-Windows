@@ -90,16 +90,75 @@ internal sealed partial class Gallery
     public void CheckCodes(){
         foreach(bool value in new[]{false,true,false}){
             codes.IsChecked=value;
-            var label=Localize.T(value?"含使用码":"不含使用码");
+            var label=value?CardStyle.L("已显示使用码","Showing usage codes"):CardStyle.L("未显示使用码","Usage codes hidden");
             App.Check(codes.Content is StackPanel row&&row.Children.Last() is TextBlock text&&text.Text==label,"code filter label");
             App.Check(Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(codes)==label&&ToolTipService.GetToolTip(codes) as string==label,"code filter hint");
             App.Check(Route().Contains("showUsageCodeTasksForAdmin=1")==value,"code filter route");
+        }
+    }
+    internal void CheckCards(Border host,Composer dock,JsonObject source){
+        var original=tiles.Select(t=>t.Data).ToArray();var oldWidth=host.Width;var oldHeight=host.Height;
+        poll.Stop();fetch?.Cancel();fetch=null;busy=true;
+        try{
+            var rows=Enumerable.Range(0,6).Select(i=>{
+                var item=source.DeepClone().AsObject();item["id"]="card-"+i;item["status"]="done";
+                item["prompt"]=string.Concat(Enumerable.Repeat("绘坊 123456789 long prompt · ",21));
+                item["params"]=new JsonObject{["size"]="1024x1024",["n"]=2};
+                item["actualParams"]=new JsonObject{["size"]="1536x1024"};
+                return item;
+            }).ToArray();
+            rows[0]["ownerLabel"]="SAMPLE";rows[0]["ownerUsageCode"]=new JsonObject{["name"]="QA",["code"]="SAMPLE"};
+            rows[1]["status"]="running";rows[1]["progressPercent"]=42;rows[1]["outputImages"]=new JsonArray();
+            rows[2]["status"]="error";rows[2]["error"]="Synthetic failure";rows[2]["outputImages"]=new JsonArray();
+            rows[3]["settlement"]=new JsonObject{["saved"]=1,["requested"]=2};
+            rows[4]["taskType"]="video";rows[4]["outputImages"]=new JsonArray();rows[4]["outputVideos"]=new JsonArray("test-video");
+            rows[5]["outputImages"]=new JsonArray("qa-a","qa-b");
+            Apply(rows);host.Height=732;
+            App.Check(Ratio(1920,1080)=="16:9"&&CardStyle.Parameter(rows[0],"size").Changed&&ProgressText(rows[1])=="42%"&&clock.IsEnabled,"ratio / API mismatch / progress");
+            App.Check(tiles[0].Privacy!=null&&tiles[0].Hit.ContextFlyout is MenuFlyout&&tiles[0].Tags.Content is StackPanel tagsRow&&tagsRow.Children[0] is Button,"privacy, context menu and code button");
+            foreach(int w in new[]{560,639,640,1023,1024,1207,1304,1920,1304}){
+                host.Width=w;host.UpdateLayout();host.UpdateLayout();
+                int n=w>=1024?3:w>=640?2:1;var card=tiles[0];
+                string sample=$"wall {w}: {columns} columns, tile {card.Shell.ActualWidth}x{card.Shell.ActualHeight}, preview {card.Preview.ActualWidth}x{card.Preview.ActualHeight}, dock {dock.ActualWidth}x{dock.ActualHeight}";
+                App.Log(sample);
+                App.Check(columns==n&&wall.ColumnDefinitions.Count==n&&wall.RowDefinitions.Count==6/n&&wall.ColumnSpacing==16&&wall.RowSpacing==16,sample);
+                App.Check(Math.Abs(card.Shell.ActualHeight-162)<=1&&Math.Abs(card.Preview.ActualWidth-160)<=1&&Math.Abs(card.Preview.ActualHeight-160)<=1&&card.Title.MaxLines==3,sample);
+                App.Check(dock.ActualWidth>0&&dock.ActualWidth<=865&&dock.ActualHeight>90&&dock.ActualHeight<390&&scroll.ViewportHeight>180&&scroll.ScrollableWidth<=1,sample);
+                foreach(var tile in tiles){
+                    var buttons=tile.Commands.Children.OfType<Button>().ToArray();
+                    App.Check(buttons.Select(b=>b.Tag as string).SequenceEqual(new[]{"Star","Archive","Reuse","Edit","Delete"}),"card commands");
+                    App.Check(buttons[3].IsEnabled==(tile.Data.Arr("outputImages").Count>0),"editing eligibility");
+                    foreach(var button in buttons){
+                        var pos=button.TransformToVisual(tile.Shell).TransformPoint(default);
+                        App.Check(button.ActualWidth>=18&&pos.X>=159&&pos.X+button.ActualWidth<=tile.Shell.ActualWidth+1&&pos.Y+button.ActualHeight<=tile.Shell.ActualHeight+1,$"button {button.Tag} ({pos.X},{pos.Y}) {button.ActualWidth}: {sample}");
+                    }
+                }
+            }
+            var first=tiles[0];ToggleCover(first.Id);App.Check(tiles[0].Blurred!=first.Blurred&&tiles[0].Thumbnail.Source==null,"privacy must replace clear thumbnail");ToggleCover(first.Id);
+            host.UpdateLayout();var p=tiles[0].Shell.TransformToVisual(marquee).TransformPoint(default);
+            var rect=new Windows.Foundation.Rect(p.X+4,p.Y+4,26,26);initial.Clear();SelectArea(rect);host.UpdateLayout();
+            App.Check(selected.SetEquals(new[]{first.Id})&&batchBar.Visibility==Visibility.Visible&&batchBar.TransformToVisual(dock).TransformPoint(default).Y+batchBar.ActualHeight<=1,"selection above composer");
+            initial.UnionWith(selected);SelectArea(rect);App.Check(selected.Count==0&&batchBar.Visibility==Visibility.Collapsed,"invert rectangle");
+            App.Log("PASS WinUI horizontal cards, states, breakpoints, action bounds, privacy and selection");
+        }finally{
+            initial.Clear();ClearSelection();host.Width=oldWidth;host.Height=oldHeight;Apply(original);host.UpdateLayout();busy=false;Request(false);
         }
     }
 }
 
 internal sealed partial class Composer
 {
+    internal async Task CheckEditAsync(JsonObject task){
+        var asset=ViewerMedia.Assets(task).Single(x=>x.Output);var copy=task.DeepClone().AsObject();
+        copy["outputImages"]=new JsonArray(asset.Id,"second");copy["mediaUrlsById"]=new JsonObject{[asset.Id]=asset.Route,["second"]=asset.Route};
+        prompt.Text="keep this prompt";var settings=image.ToJsonString();var count=references.Count;
+        App.Check(await EditOutputsAsync(copy)==1&&references.Count==count+1,"append and deduplicate output images");
+        App.Check(await EditOutputsAsync(copy)==0&&references.Count==count+1&&prompt.Text=="keep this prompt"&&image.ToJsonString()==settings,"preserve draft on edit");
+        copy["outputImages"]=new JsonArray("missing");
+        try{await EditOutputsAsync(copy);throw new InvalidOperationException("missing output accepted");}catch(IOException){}
+        App.Check(references.Count==count+1&&prompt.Text=="keep this prompt","failed edit left draft intact");
+        App.Log("PASS append outputs, deduplicate, preserve draft and handle unavailable media");
+    }
     public async Task ExerciseSubmitAsync(string endpoint){
         await LoadAsync(CancellationToken.None);
         App.Check(selected.Str("id").Length>0&&(await app.Api.GetAsync("/api/admin/provider-profiles")).AsArray().Single().Str("baseUrl")==endpoint,"mock profile only");
@@ -135,19 +194,40 @@ internal sealed partial class SyncPage
         App.Check(uploadLimit.Text=="1.75","rate edit survives polling");
         SetSlots(new JsonArray(),true);
         App.Check(!Reuse&&pairedControls.Visibility==Visibility.Collapsed,"pair before sync");
-        JsonObject State()=>new(){["slot"]=1,["address"]="https://example.invalid",["paired"]=true,["planRevision"]=new string('a',64),["enabled"]=false};
+        JsonObject State()=>new(){["slot"]=1,["address"]="https://example.invalid",["paired"]=true,["planRevision"]=new string('a',64),["enabled"]=false,
+            ["automatic"]=true,["scheduleUtc"]=UtcHours("23:15","01:05",(int)DateTimeOffset.Now.Offset.TotalMinutes)};
         var entry=State();SetSlots(new JsonArray(entry),true);
+        var old=new JsonObject{["schedule"]=new JsonObject{["window"]=new JsonObject{["start"]="01:00",["end"]="02:00"}}};
+        App.Check(LocalHours(old,0)==("17:00","18:00")&&LocalHours(old,345)==("22:45","23:45"),"old window preserved");
+        App.Check(sourceHoursCard.Visibility==Visibility.Visible&&sourceWindow.Text.Contains("23:15")&&sourceWindow.Text.Contains("01:05")&&
+            sourceWindow.Text.Contains(CardStyle.L("次日","next day"))&&sourceZone.Text.Contains("UTC")&&refreshHours.IsEnabled,"overnight hours and refresh");
+        App.Check(effectivePlan.Text.Contains(Cadence(null))&&draftPlan.Visibility==Visibility.Collapsed,"active manual, no unsaved changes");
         App.Check(Reuse&&pairedControls.Visibility==Visibility.Visible&&startHost.IsEnabled&&!savePlanHost.IsEnabled,"paired, manual only");
         schedule.IsOn=true;hours.Text="0";minutes.Text="10";PaintSlot();
         App.Check(Reuse&&startHost.IsEnabled&&!savePlanHost.IsEnabled&&!SavedConfig(entry).Flag("enabled"),"manual ignores invalid draft");
         minutes.Text="15";PaintSlot();
+        App.Check(draftPlan.Visibility==Visibility.Visible&&draftPlan.Text.Contains("15")&&effectivePlan.Text.Contains(Cadence(null)),"draft does not replace live cadence");
         App.Check(Reuse&&startHost.IsEnabled&&savePlanHost.IsEnabled&&codeField.Visibility==Visibility.Collapsed,"change local plan without a code");
         var cooling=State();cooling["cooldownUntil"]=DateTimeOffset.UtcNow.AddMinutes(15).ToUnixTimeMilliseconds();
         SetSlots(new JsonArray(cooling));
         App.Check(!startHost.IsEnabled&&savePlanHost.IsEnabled&&cooldownNotice.Visibility==Visibility.Visible,"cooldown only locks manual start");
         SetSlots(new JsonArray(State()));App.Check(startHost.IsEnabled,"manual unlock");
+        var stale=State();stale["planRevision"]=new string('b',64);SetSlots(new JsonArray(stale));
+        App.Check(minutes.Text=="15"&&!savePlanHost.IsEnabled&&planNotice.Visibility==Visibility.Visible,"refresh cannot silently rebase a pending edit");
+        var blocked=State();blocked["automatic"]=false;SetSlots(new JsonArray(blocked));
+        App.Check(!schedule.IsEnabled&&!schedule.IsOn&&startHost.IsEnabled&&sourceHoursCard.Visibility==Visibility.Visible,"source manual only");
+        var live=State();live["enabled"]=true;live["interval"]=new JsonObject{["unit"]="days",["days"]=3};live["nextAt"]=DateTimeOffset.UtcNow.AddDays(3).ToUnixTimeMilliseconds();
+        SetSlots(new JsonArray(live),true);schedule.IsOn=false;PaintSlot();
+        App.Check(effectivePlan.Text.Contains("3")&&nextPlan.Visibility==Visibility.Visible&&draftPlan.Visibility==Visibility.Visible&&savePlanHost.IsEnabled,"pending disable keeps active schedule");
+        SelectSlot(slot);App.Check(schedule.IsOn&&byDays&&planActions.Visibility==Visibility.Collapsed,"discard draft restores saved days");
         address.Text="https://other.invalid";PaintSlot();
-        App.Check(!Reuse&&pairedControls.Visibility==Visibility.Collapsed,"different source needs pairing");
+        App.Check(!Reuse&&pairedControls.Visibility==Visibility.Collapsed&&sourceHoursCard.Visibility==Visibility.Collapsed,"different source needs pairing");
+        var digest=new string('a',64);
+        maintenance=new JsonObject{["active"]=true,["operation"]="instance_sync_send",["syncId"]="synthetic",["progressPercent"]=0,
+            ["sync"]=new JsonObject{["peer"]=digest,["slot"]=1,["trigger"]="manual",["files"]=6,["bytes"]=28000000L,["plan"]=new JsonObject{["neededBytes"]=31700000000L}}};
+        PaintActivity();App.Check(activityTitle.Text.Contains("<1%")&&!activityTitle.Text.Contains(SlotLabel(1,true))&&syncNumber.Text.Contains(SlotLabel(1,true))&&!syncNumber.Text.Contains(digest),"sender direction, tiny progress and masked remote slot");
+        maintenance=new JsonObject();PaintActivity();
+        App.Log("PASS native UTC and overnight hours, draft, stale, disable, direction, peer privacy and small progress");
         App.Log("PASS native pairing, manual, independent plan editing and cooldown controls");
     }
 }
@@ -179,12 +259,13 @@ internal sealed partial class DetailPage
         var width=card.Width;var height=card.Height;
         try {
             foreach(int w in new[]{1304,560,1920,1304}) {
-                card.Width=Math.Min(1110,w-(w==560?24:64));card.Height=w==560?580:700;
+                card.Width=Math.Min(896,w-32);card.Height=w==560?580:700;
                 card.UpdateLayout();await Task.Delay(60,timeout.Token);card.UpdateLayout();
                 double Y(FrameworkElement e)=>e.TransformToVisual(card).TransformPoint(default).Y;
                 var sample=$"detail {w} preview={preview.ActualWidth}x{preview.ActualHeight} info={inspector.ViewportHeight}/{inspector.ExtentHeight} actions y={Y(actions)}";
                 App.Log(sample);
                 App.Check(wide==(w!=560)&&preview.ActualHeight>180&&inspector.ScrollableHeight>200&&inspector.ViewportHeight>70,sample);
+                App.Check(actions.Children.Count==6&&actions.ColumnDefinitions.Count==2&&actions.RowDefinitions.Count==3&&(!wide||Math.Abs(preview.ActualWidth-side.ActualWidth)<2),"detail split and command grid: "+sample);
                 App.Check(Y(actions)+34<=card.ActualHeight&&actions.ActualWidth>100&&inspector.ExtentWidth<=inspector.ViewportWidth+1,"actions in bounds: "+sample);
                 double y=Y(preview),a=Y(actions);
                 inspector.ChangeView(null,140,null,true);card.UpdateLayout();
@@ -201,7 +282,7 @@ internal sealed partial class Studio
     private string firstRecovery="";
     private async Task CheckViewportAsync(string route){
         var body=ActiveHost;
-        var viewer=route=="home"?gallery!.TestViewport:body.Child is UserControl control?(ScrollViewer)control.Content:(ScrollViewer)body.Child;
+        var viewer=route=="home"?gallery!.TestViewport:body.Child is PreferencesCard prefs?prefs.Preferences:body.Child is UserControl control?(ScrollViewer)control.Content:(ScrollViewer)body.Child;
         var content=(FrameworkElement)((Grid)viewer.Content).Children.Single();
         var targets=new List<FrameworkElement>();
         if(route is "announcements" or "backup"){
@@ -361,7 +442,8 @@ internal sealed partial class Studio
         App.Check((await EditorPixels.DecodeAsync(bytes)).Width==120,"result PNG");
         var path=Path.Combine(Service.Home,"download.png");await Api.DownloadAsync(result.Route,path);App.Check(File.ReadAllBytes(path).SequenceEqual(bytes),"download");
         var updated=await Api.PatchAsync(ViewerMedia.TaskRoute(id),new{isFavorite=true});App.Check(updated.Obj("task").Flag("isFavorite"),"favorite");
-        var original=body.Child;var before=gallery!.TestViewport.VerticalOffset;
+        gallery!.CheckCards(body,composer,task);
+        var original=body.Child;var before=gallery.TestViewport.VerticalOffset;
         ShowDetail(id);App.Check(ActiveHost.Child is DetailPage&&stack.Count==1&&body.Child==original&&!workspaceLayer.IsEnabled,"detail over workspace");
         var detail=(DetailPage)ActiveHost.Child;
         await detail.TestDetailAsync(stack[^1].Card);
@@ -369,7 +451,7 @@ internal sealed partial class Studio
         CloseEditor();App.Check(page=="detail"&&ActiveHost.Child==detail,"return to detail");
         Dismiss();App.Check(page=="home"&&stack.Count==0&&workspaceLayer.IsEnabled&&body.Child==original&&Math.Abs(gallery.TestViewport.VerticalOffset-before)<=1,"restore gallery and scroll");
         App.Log("PASS nested media, long prompt, gallery identity and scroll retention");
-        Navigate("home");await composer.ReuseAsync(task);await composer.AddReferenceAsync(bytes,"synthetic.png");await composer.FlushDraftAsync();
+        Navigate("home");await composer.CheckEditAsync(task);await composer.ReuseAsync(task);await composer.AddReferenceAsync(bytes,"synthetic.png");await composer.FlushDraftAsync();
         App.Log("PASS native composer -> local synthetic provider -> gallery, detail, favorite, download, reuse, reference and draft");
     }
     private async Task FormAsync(int port,string pass,bool web){
@@ -393,7 +475,12 @@ internal sealed partial class Studio
         service.Start("boot-tray");App.Log("Manager started");await FormAsync(port,pass,false);
         App.Check(page=="login"&&!IsAdmin,"initial admin login screen");
         await CheckViewportAsync("login");
-        await AdminLoginAsync(pass);App.Check(IsAdmin&&page=="home"&&work!=null,"native sign-in: "+toast.Message);
+        var icon1=(Microsoft.UI.Xaml.Shapes.Path)CardStyle.Icon(CardStyle.Mark.Star,16,0).Child;
+        var icon2=(Microsoft.UI.Xaml.Shapes.Path)CardStyle.Icon(CardStyle.Mark.Star,16,0).Child;
+        App.Check(icon1.Data!=null&&icon2.Data!=null&&icon1.Data!=icon2.Data,"independent card icon geometry");
+        await AdminLoginAsync(pass);
+        if(IsAdmin&&work==null){_ = new Gallery(this); _ = new Composer(this);throw new InvalidOperationException("home did not attach: "+toast.Message);}
+        App.Check(IsAdmin&&page=="home"&&work!=null,"native sign-in: "+toast.Message);
         var sessionFile=Path.Combine(Service.ConfigDir,"desktop-session.bin");
         App.Check(!File.Exists(sessionFile),"no persisted desktop session");
         var initial=Auth.Str("cacheIdentity");await ExerciseRecoveryAsync(pass);
@@ -417,7 +504,18 @@ internal sealed partial class Studio
                     var sheet=stack.Single();var card=sheet.Card;var point=card.TransformToVisual(sheet.Layer).TransformPoint(default);
                     App.Check(card.ActualHeight>0&&card.ActualHeight<=shell.ActualHeight*.96+1&&card.ActualWidth<shell.ActualWidth&&
                         Math.Abs(2*point.X+card.ActualWidth-sheet.Layer.ActualWidth)<3&&Math.Abs(2*point.Y+card.ActualHeight-sheet.Layer.ActualHeight)<3,
-                        $"centered sheet {route}: {card.ActualWidth} x {card.ActualHeight}, offsets {point.X},{point.Y} in {sheet.Layer.ActualWidth} x {sheet.Layer.ActualHeight}");
+                         $"centered sheet {route}: {card.ActualWidth} x {card.ActualHeight}, offsets {point.X},{point.Y} in {sheet.Layer.ActualWidth} x {sheet.Layer.ActualHeight}");
+                    if(route=="settings"){
+                        App.Check(Math.Abs(card.ActualWidth-Math.Min(512,sheet.Layer.ActualWidth-32))<=1&&Math.Abs(card.ActualHeight-sheet.Layer.ActualHeight*.85)<=1,"settings size");
+                        if(ActiveHost.Child is not PreferencesCard prefs)throw new InvalidOperationException("settings card missing");
+                        var first=prefs.Pages.Children[0];
+                        foreach(int i in new[]{1,2,3,0}){
+                            prefs.Tabs.SelectedIndex=i;shell.UpdateLayout();
+                            App.Check(prefs.Pages.Children.Single(c=>c.Visibility==Visibility.Visible)==prefs.Pages.Children[i],"selected settings tab");
+                        }
+                        App.Check(prefs.Pages.Children.Count==4&&prefs.Pages.Children[0]==first,"cache settings pages");
+                        App.Log("PASS settings dimensions and four retained tabs");
+                    }
                 }
                 foreach (int width in new[]{560,1250}){
                     FitHeader(width);header.Measure(new Windows.Foundation.Size(width,110));

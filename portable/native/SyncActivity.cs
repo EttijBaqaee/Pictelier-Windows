@@ -61,6 +61,17 @@ internal sealed partial class SyncPage
     private static string Trigger(JsonObject info) => Localize.T(info.Str("trigger") switch {
         "manual" => "手动同步", "manual-wait" => "手动等待", "reserved" => "自动预约", _ => "定时同步" });
 
+    private static string SlotLabel(int index, bool remote) => (remote ? CardStyle.L("对方接收槽位 ", "Remote receiving slot ")
+        : CardStyle.L("本机接收槽位 ", "Local receiving slot ")) + index;
+
+    internal static string ProgressText(JsonNode state)
+    {
+        var info = state.Obj("sync");
+        int percent = Math.Clamp(state.Num("progressPercent"), 0, 100);
+        if (percent == 0 && (info.Num("files") > 0 || Long(info, "bytes") > 0)) return "<1%";
+        return info["plan"] == null && percent == 0 ? "…" : $"{percent}%";
+    }
+
     private void PaintActivity()
     {
         UpdateEnabled();
@@ -75,7 +86,10 @@ internal sealed partial class SyncPage
         sendActions.Visibility = Show(Sending);
         syncNumber.Visibility = Show((sync || last) && maintenance.Str("syncId").Length > 0);
         var info = maintenance.Obj("sync");
-        var label = info.Num("slot") > 0 ? Localize.T($"槽位 {info.Num("slot")}") + " · " + Trigger(info) + " · " + info.Str("peer") + "\n" : "";
+        bool outbound = maintenance.Str("operation") == "instance_sync_send";
+        var peer = MaskPeer(info.Str("peer"));
+        var label = info.Num("slot") > 0 ? SlotLabel(info.Num("slot"), outbound) + " · " + Trigger(info) + " · " +
+            (outbound ? CardStyle.L("接收端指纹 ", "Receiver fingerprint ") : CardStyle.L("发送端指纹 ", "Sender fingerprint ")) + peer + "\n" : "";
         syncNumber.Text = label + "Pictelier-Sync/2  ·  " + maintenance.Str("syncId");
         activityDetails.Visibility = Show(Active || (last && info.Num("slot") > 0));
         if (!Active)
@@ -87,8 +101,14 @@ internal sealed partial class SyncPage
             return;
         }
         int percent = Math.Clamp(maintenance.Num("progressPercent"), 0, 100);
-        progress.Value = percent;
-        activityTitle.Text = (Receiving ? "正在接收作品" : Sending ? "正在发送作品" : "正在维护") + $"  ·  {percent}%";
+        bool tiny = sync && percent == 0 && (info.Num("files") > 0 || Long(info, "bytes") > 0);
+        long total = Long(info.Obj("plan"), "neededBytes");
+        progress.IsIndeterminate = sync && info["plan"] == null;
+        progress.Value = tiny && total > 0 ? Math.Min(.999, 100.0 * Long(info, "bytes") / total) : percent;
+        var direction = Receiving ? CardStyle.L("正在从发送端接收作品", "Receiving works from sender") :
+            Sending ? CardStyle.L("正在向接收端发送作品", "Sending works to receiver") : Localize.T("正在维护");
+        activityTitle.Text = direction + (sync && peer.Length > 8 ? " …" + peer[^8..] : "") + (sync && info.Num("slot") > 0 ? "  ·  " + Trigger(info) : "") +
+            (progress.IsIndeterminate ? "" : "  ·  " + (sync ? ProgressText(maintenance) : $"{percent}%"));
         activityMessage.Text = maintenance.Str("message", "等待维护操作完成…");
         var lines = new List<string>();
         if (sync) {

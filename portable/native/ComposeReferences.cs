@@ -73,6 +73,50 @@ internal sealed partial class Composer
 
     public Task AddReferenceAsync(byte[] bytes, string name) => AddEditedReferenceAsync(new EditResult(bytes, null, "edit"), name);
 
+    // Unlike reuse, editing outputs appends to the current draft. Stage the
+    // entire import before dropping a mask or changing any reference indices.
+    internal async Task<int> EditOutputsAsync(JsonObject task)
+    {
+        var files = ViewerMedia.Assets(task).Where(a => a.Output && !a.Video).ToArray();
+        if (files.Length == 0) return 0;
+        await EnsureReadyAsync();
+        if (busy || !SameAccount || page is not { IsCancellationRequested: false }) return 0;
+        var ct = page.Token;
+        await imports.WaitAsync(ct);
+        try
+        {
+            if (busy || !SameAccount) return 0;
+            SetBusy("正在处理参考图…");
+            try
+            {
+                var additions = new List<Reference>();
+                var seen = references.Select(r => Digest(r.Data)).ToHashSet();
+                int limit = Rules.Limit;
+                foreach (var file in files)
+                {
+                    if (references.Count + additions.Count >= limit) break;
+                    var bytes = await app.Api.BytesAsync(ViewerMedia.Required(file), ct);
+                    var item = await ReadReferenceAsync(bytes, file.Name);
+                    if (seen.Add(Digest(item.Data))) additions.Add(item);
+                    ct.ThrowIfCancellationRequested();
+                }
+                var clean = additions.Count != 0 && Layer != "" ? await WithoutLayerAsync(references[0]) : null;
+                ct.ThrowIfCancellationRequested();
+                if (!SameAccount) return 0;
+                if (clean != null) references[0] = clean;
+                references.AddRange(additions);
+                RefreshOptions();
+                DispatcherQueue.TryEnqueue(() => { if (SameAccount) strip.ChangeView(strip.ScrollableWidth, null, null); });
+                var count = additions.Count;
+                string note = count == files.Length ? "" : CardStyle.L("（已跳过重复或超出节点上限的图片）", " (duplicates or excess images skipped)");
+                app.Notify(CardStyle.L($"已添加 {count} 张输出图到输入", $"Added {count} output image(s) to references") + note);
+                return count;
+            }
+            finally { SetBusy(null); }
+        }
+        finally { imports.Release(); }
+    }
+
     public async Task AddEditedReferenceAsync(EditResult edit, string name)
     {
         await EnsureReadyAsync();

@@ -15,19 +15,58 @@ internal sealed partial class Studio
         }catch{ApplyTheme("system");}
     }
     private void ApplyTheme(string value){shell.RequestedTheme=value switch{"dark"=>ElementTheme.Dark,"light"=>ElementTheme.Light,_=>ElementTheme.Default};Paint();}
+    private void UpdateAppearance(){
+        if(appearance==null)return;
+        (themeIcon.Glyph,themeCaption.Text)=Prefs.Str("theme") switch {
+            "dark"=>("\uE708",U("深色模式","Dark")),"light"=>("\uE706",U("浅色模式","Light")),_=>("\uE7F4",U("跟随系统","System"))};
+        ViewerUi.Hint(appearance,U("切换主题：","Switch theme: ")+themeCaption.Text);
+    }
+    private async Task SwitchLanguageAsync(bool reopen){
+        var draft=composer;
+        if(draft!=null){
+            if(draft.HasActiveWork||draft.HasVolatileInput){Notify(U("请先保存草稿或完成当前操作，再切换语言。","Save your draft or finish your current action before switching languages."));return;}
+            await draft.FlushDraftAsync();
+            if(composer!=draft||draft.HasActiveWork||draft.HasVolatileInput)return;
+        }
+        if(!IsAdmin||page!=(reopen?"settings":"home"))return;
+        Localize.English=!Localize.English;SaveAppearance();DropWorkspace();Navigate("home");if(reopen)Navigate("settings");
+    }
     private void SaveAppearance(){
         try{File.WriteAllText(LocalSettings,new JsonObject{["theme"]=Prefs.Str("theme","system"),["language"]=Localize.English?"en":"zh"}.ToJsonString());}
         catch{Notify("无法保存本机外观设置。",true);}
     }
+    private sealed partial class PreferencesCard : UserControl
+    {
+        internal readonly Segments Tabs=new([U("习惯配置","Preferences"),U("API 配置","API"),U("分发管理","Distribution"),U("数据管理","Data")]);
+        internal readonly ScrollViewer Preferences;
+        internal readonly Grid Pages=new(){Tag="settings-body"};
+        internal PreferencesCard(Studio studio, ScrollViewer preferences, Grid footer){
+            Preferences=preferences;
+            HorizontalContentAlignment=HorizontalAlignment.Stretch;
+            VerticalContentAlignment=VerticalAlignment.Stretch;
+            Tabs.Margin=new(16,10,16,8);
+            FrameworkElement?[] views=[ViewerUi.Rows((preferences,true),(footer,false)),null,null,null];
+            Pages.Children.Add(views[0]!);
+            Tabs.SelectionChanged+=(_,_)=>{
+                int index=Tabs.SelectedIndex;
+                if(views[index]==null){
+                    var sync=Ui.Button("跨实例同步",()=>studio.Navigate("sync"),false,"\uE895");
+                    sync.HorizontalAlignment=HorizontalAlignment.Stretch;sync.Margin=new(20,4,20,0);
+                    FrameworkElement page=index switch {1=>new ProviderPage(studio),2=>new DistributionPage(studio),
+                        _=>ViewerUi.Rows((sync,false),(new BackupPage(studio),true))};
+                    views[index]=page;Pages.Children.Add(page);Localize.Apply(page);
+                }
+                foreach(var child in Pages.Children)child.Visibility=child==views[index]?Visibility.Visible:Visibility.Collapsed;
+            };
+            Content=ViewerUi.Rows((Tabs,false),(Pages,true));
+        }
+    }
     private FrameworkElement PreferencesView(){
-        var bodyStack=Ui.Stack();
         var switches=new Dictionary<string,ToggleSwitch>();
         var language=new ComboBox{HorizontalAlignment=HorizontalAlignment.Stretch,ItemsSource=new[]{"简体中文","English"},SelectedIndex=Localize.English?1:0};
         language.SelectionChanged+=(_,_)=>_=Run(async()=>{
             if(language.SelectedIndex<0||(language.SelectedIndex==1)==Localize.English)return;
-            if(composer!=null)await composer.FlushDraftAsync();
-            Localize.English=language.SelectedIndex==1;SaveAppearance();
-            DropWorkspace();Navigate("settings");
+            await SwitchLanguageAsync(true);language.SelectedIndex=Localize.English?1:0;
         });
         var theme=new ComboBox {HorizontalAlignment=HorizontalAlignment.Stretch, ItemsSource=new[]{Localize.T("跟随系统"),Localize.T("浅色"),Localize.T("深色")},SelectedIndex=Prefs.Str("theme") switch {"light"=>1,"dark"=>2,_=>0}};
         theme.SelectionChanged+=(_,_)=>{
@@ -41,33 +80,34 @@ internal sealed partial class Studio
             var grid=new Grid {ColumnSpacing=16};grid.ColumnDefinitions.Add(new(){Width=Auto});grid.ColumnDefinitions.Add(new(){Width=Star});
             var hint=Ui.Text(detail,13,false,true);Grid.SetColumn(hint,1);grid.Children.Add(open);grid.Children.Add(hint);links.Children.Add(grid);
         }
-        if(IsAdmin){
-            Link("API 配置","创建或编辑图像与视频节点、模型、代理和参考图策略。","providers","\uE774");
-            Link("使用码与分发","管理用户额度、并发限制、使用情况和公告。","distribution","\uE716");
-            Link("跨实例同步","配对、授权、定时接收和站内信。","sync","\uE895");
-        }
-        Link("数据管理","备份与恢复、存储清理、维护和管理日志。","backup","\uE8B7");
         Link("便携设置",OnlineStatus+"　·　"+Localize.T("端口、数据目录、密钥、密码、访问路径、同步源、资源和日志。"),"portable","\uE713");
         Link(U("应用更新","App updates"),available==null?"Windows "+WindowsBuild.Display:U("发现新版本：","Update available: ")+available.Tag,"updates","\uE895");
         Link(U("凭据恢复中心","Credential recovery"),U("管理恢复码、Windows 本机保护和跨系统密钥备份。","Manage recovery codes, Windows protection and portable key backups."),"recovery","\uE72E");
         Link("管理员账户",U("每次启动需重新登录。注销不会停止网页服务。","Sign in on every launch. Signing out leaves Web running."),"account","\uE77B");
-        bodyStack.Children.Add(Ui.Card(links));
-        var habits=Ui.Stack(Ui.Text("习惯配置",19,true),Ui.Field("外观",theme),Ui.Field("界面语言",language));
+        var habits=Ui.Stack(ViewerUi.Columns((Ui.Field("界面语言",language),true),(Ui.Field("外观",theme),true)));
+        habits.Margin=new(20,10,20,20);
         foreach(var (key,label) in new[]{("clearInputAfterSubmit","成功提交后清空输入框"),("persistInputOnRestart","重启后加载上次的输入框和参考图"),("reuseTaskApiProfileTemporarily","复用任务时临时使用原 API 配置"),("alwaysShowRetryButton","始终显示重试按钮"),("showUsageCodeAliasOnTaskCard","在任务卡上显示使用码备注")}){
             if(!IsAdmin&&key=="showUsageCodeAliasOnTaskCard")continue;
-            var toggle=new ToggleSwitch{Header=label,IsEnabled=IsAdmin,IsOn=Prefs.Flag(key,key=="persistInputOnRestart"),OnContent="开启",OffContent="关闭"};
-            switches[key]=toggle;habits.Children.Add(toggle);
+            var toggle=new ToggleSwitch{IsEnabled=IsAdmin,IsOn=Prefs.Flag(key,key=="persistInputOnRestart"),OnContent="",OffContent="",MinWidth=0,Width=58};
+            switches[key]=toggle;ViewerUi.Hint(toggle,Localize.T(label));
+            habits.Children.Add(new Border{Height=1,Background=CardStyle.Paint(0xa1a1aa,33)});
+            habits.Children.Add(ViewerUi.Columns((Ui.Text(Localize.T(label)),true),(toggle,false)));
         }
-        if(IsAdmin)habits.Children.Add(Ui.Async("保存习惯配置",this,async()=>{
+        var cancel=Ui.Button("取消",Dismiss);
+        var save=Ui.Async("保存",this,async()=>{
+            var dialog=stack.LastOrDefault();
             var patch=switches.ToDictionary(p=>p.Key,p=>p.Value.IsOn);
             await Api.PutAsync("/api/runtime-preferences",patch);await RefreshPrefsAsync();
             if(composer!=null)await composer.FlushDraftAsync();Notify("习惯配置已保存。");
-        },true));
-        else habits.Children.Add(Ui.Text("创作习惯由管理员统一设置。",13,false,true));
-        bodyStack.Children.Add(Ui.Card(habits));
-        bodyStack.Children.Add(Ui.Card(Ui.Stack(Ui.Text("本机数据",18,true),Ui.Text("草稿按当前登录账户加密保存。清除公告记录不会删除服务端作品。",13,false,true),
-            Ui.Row(Ui.Button("数据目录",()=>Send("data")),Ui.Async("清除公告记录",this,async()=>{if(await ConfirmAsync("清除公告记录","清除后有效期内的公告可能再次提醒。","清除")){File.Delete(ReminderFile);Notify("已清除本机公告记录。");}})))));
-        return Ui.Page("设置","管理绘坊的创作偏好、服务与数据。",bodyStack,840);
+            if(dialog!=null&&dialog==stack.LastOrDefault())Dismiss();
+        },true);
+        foreach(var button in new[]{cancel,save}){button.HorizontalAlignment=HorizontalAlignment.Stretch;button.CornerRadius=new(12);button.Height=40;}
+        var footer=ViewerUi.Columns((cancel,true),(save,true));footer.Margin=new(20,12,20,16);
+        habits.Children.Add(new Expander{Header=U("Windows 与本机数据","Windows and local data"),HorizontalAlignment=HorizontalAlignment.Stretch,
+            HorizontalContentAlignment=HorizontalAlignment.Stretch, Content=Ui.Stack(links,Ui.Text("草稿按当前登录账户加密保存。清除公告记录不会删除服务端作品。",13,false,true),
+            new ViewerWrap(Ui.Button("数据目录",()=>Send("data")),Ui.Async("清除公告记录",this,async()=>{if(await ConfirmAsync("清除公告记录","清除后有效期内的公告可能再次提醒。","清除")){File.Delete(ReminderFile);Notify("已清除本机公告记录。");}})))});
+        var scroll=new ScrollViewer{Content=Ui.ScrollBody(habits),HorizontalContentAlignment=HorizontalAlignment.Stretch,HorizontalScrollMode=ScrollMode.Disabled};
+        return new PreferencesCard(this,scroll,footer);
     }
     private static string? ReminderSlot(JsonObject item,DateTime now){
         if(!item.Flag("enabled")||string.IsNullOrWhiteSpace(item.Str("message"))||!DateTimeOffset.TryParse(item.Str("startAt"),out var start)||!DateTimeOffset.TryParse(item.Str("endAt"),out var end)||now<start.LocalDateTime||now>end.LocalDateTime)return null;

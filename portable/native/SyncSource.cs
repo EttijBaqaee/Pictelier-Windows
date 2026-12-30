@@ -56,7 +56,7 @@ internal sealed partial class SyncPage
         closeAt.TimeChanged += (_, _) => PaintWindow();
         issueForm = Gate(Ui.Card(Ui.Stack(
             Ui.Text("签发一次性配对码", 15, true), includeUsers, scopeHint,
-            Ui.Text("每日允许定时同步的时段  ·  北京时间（UTC+8）", 14, true),
+            Ui.Text("每日允许定时同步的时段", 14, true), Hint(ZoneNote),
             Columns(480, Ui.Field("开始时间", openAt), Ui.Field("结束时间", closeAt)), windowHint,
             Hint("时段可跨午夜，不含结束时刻。更改作品范围需重新配对，时段与自动同步权限可单独修改。"),
             Hint("配对后，接收端可随时手动同步授权范围内的作品，不受上述时段限制。请只向可信的接收端发码。"),
@@ -132,12 +132,12 @@ internal sealed partial class SyncPage
         foreach (var grant in list.OfType<JsonObject>())
         {
             // Scope is immutable. The source can update hours independently of receiver cadence.
-            var details = Ui.Stack(Ui.Text(Localize.T($"槽位 {grant.Num("slot")}") + "  ·  " + Localize.T(Scope(grant)), 14, true),
-                Hint(Plan(grant, windowOnly: true)), Hint(Localize.T("接收端指纹  ") + Fingerprint(grant)));
+            var details = Ui.Stack(Ui.Text(SlotLabel(grant.Num("slot"), true) + "  ·  " + Localize.T(Scope(grant)), 14, true),
+                Hint(Plan(grant)), Hint(Localize.T("接收端指纹  ") + Fingerprint(grant)));
             if (grant.Str("receiverVersion") is { Length: > 0 } version) details.Children.Add(Hint(Localize.T("接收端版本：") + version));
             var last = Long(grant, "lastUsedAt");
-            details.Children.Add(Hint(Localize.T("授权时间：") + Beijing(Long(grant, "issuedAt")) + "\n" +
-                (last > 0 ? Localize.T("最近连接：") + Beijing(last) : Localize.T("尚未连接"))));
+            details.Children.Add(Hint(Localize.T("授权时间：") + LocalStamp(Long(grant, "issuedAt")) + "\n" +
+                (last > 0 ? Localize.T("最近连接：") + LocalStamp(last) : Localize.T("尚未连接"))));
             if (enabled)
             {
                 bool automatic = grant.Flag("automatic", true);
@@ -154,9 +154,8 @@ internal sealed partial class SyncPage
     private Task PolicyAsync(JsonObject grant, bool toggle, CancellationToken token) => WriteSourceAsync(async () =>
     {
         bool automatic = grant.Flag("automatic", true);
-        var window = grant.Obj("schedule").Obj("window");
-        var start = window.Str("start");
-        var end = window.Str("end");
+        int offset = (int)DateTimeOffset.Now.Offset.TotalMinutes;
+        var (start, end) = LocalHours(grant, offset);
         if (toggle)
         {
             if (!await app.ConfirmAsync(automatic ? "不允许自动同步" : "允许自动同步",
@@ -169,7 +168,7 @@ internal sealed partial class SyncPage
             from.Time = TimeSpan.ParseExact(start, @"hh\:mm", CultureInfo.InvariantCulture);
             to.Time = TimeSpan.ParseExact(end, @"hh\:mm", CultureInfo.InvariantCulture);
             var dialog = new ContentDialog { Title = Localize.T("修改同步时段"), PrimaryButtonText = Localize.T("保存"), CloseButtonText = Localize.T("取消"),
-                Content = Ui.Stack(Hint("UTC+8 · 仅限定时同步，1 分钟至 12 小时，可跨午夜。"), Ui.Field("开始时间", from), Ui.Field("结束时间", to)) };
+                Content = Ui.Stack(Hint(ZoneNote), Hint("仅限定时同步，1 分钟至 12 小时，可跨午夜。"), Ui.Field("开始时间", from), Ui.Field("结束时间", to)) };
             void Validate() => dialog.IsPrimaryButtonEnabled = ((int)(to.Time - from.Time).TotalMinutes + 1440) % 1440 is > 0 and <= 720;
             from.TimeChanged += (_, _) => Validate(); to.TimeChanged += (_, _) => Validate(); Validate();
             if (await app.ShowDialogAsync(dialog) != ContentDialogResult.Primary) return;
@@ -178,7 +177,7 @@ internal sealed partial class SyncPage
         }
         token.ThrowIfCancellationRequested();
         await app.Api.PostAsync(SyncApi + "policy", new { id = grant.Str("id"), revision = grant.Num("revision"),
-            schedule = new { window = new { start, end } }, automatic }, token);
+            schedule = UtcHours(start, end, offset), automatic }, token);
         if (!token.IsCancellationRequested) app.Notify("已更新同步策略");
     }, token);
 
@@ -189,7 +188,7 @@ internal sealed partial class SyncPage
         expiresAt = pending == null ? 0 : deadline;
         if (pending != null)
         {
-            pendingPlan.Text = Localize.T("本码授权：") + Localize.T(Scope(pending)) + "\n" + Plan(pending, windowOnly: true) +
+            pendingPlan.Text = Localize.T("本码授权：") + Localize.T(Scope(pending)) + "\n" + Plan(pending) +
                 (issuedId == pendingId ? "" : Localize.T("\n配对码仅在签发时显示，如需新码请重新生成。"));
             grantFeed.Next = Math.Min(grantFeed.Next, Environment.TickCount64 + 1500);
         }
@@ -283,11 +282,8 @@ internal sealed partial class SyncPage
 
     private Task IssueAsync(CancellationToken token) => WriteSourceAsync(async () =>
     {
-        var schedule = new JsonObject { ["window"] = new JsonObject
-        {
-            ["start"] = openAt.Time.ToString(@"hh\:mm", CultureInfo.InvariantCulture),
-            ["end"] = closeAt.Time.ToString(@"hh\:mm", CultureInfo.InvariantCulture)
-        } };
+        var schedule = UtcHours(openAt.Time.ToString(@"hh\:mm", CultureInfo.InvariantCulture),
+            closeAt.Time.ToString(@"hh\:mm", CultureInfo.InvariantCulture), (int)DateTimeOffset.Now.Offset.TotalMinutes);
         bool users = includeUsers.IsOn;
         long at = Environment.TickCount64;
         var result = (await app.Api.PostAsync(SyncApi + "issue", new { schedule, includeUsers = users }, token)).AsObject();

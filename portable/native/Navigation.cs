@@ -23,12 +23,23 @@ internal sealed partial class Studio
         ViewerUi.Hint(logo,U("在浏览器中打开绘坊 Windows 版的 GitHub 仓库","Open Pictelier for Windows on GitHub")+" · "+WindowsFeed.Repository);
         if(back.Content is StackPanel row&&row.Children.LastOrDefault() is TextBlock label)label.Text=Localize.T("返回");
         back.Visibility=connected&&page is not ("connecting" or "home" or "login" or "starting")?Visibility.Visible:Visibility.Collapsed;
+        if(appearance?.Content is StackPanel previous)previous.Children.Clear();
+        if(unreadDot.Parent is Grid dotHost)dotHost.Children.Remove(unreadDot);
         actions.Children.Clear();
+        Button Icon(string title,string glyph,Action click)=>CardStyle.Flat(Localize.T(title),new FontIcon{Glyph=glyph,FontSize=18},click,36);
         if(connected&&IsAdmin){
-            var count=Auth.Num("unreadSyncMessages");actions.Children.Add(Ui.Button(count>0?$"{Localize.T("同步")} · {count}":"同步",()=>Navigate("sync"),false,"\uE895"));
-            actions.Children.Add(Ui.Button("公告",()=>Navigate("announcements"),false,"\uE789"));
-            actions.Children.Add(Ui.Button("设置",()=>Navigate("settings"),false,"\uE713"));
-            var signout=Ui.Async(U("注销","Sign out"),this,LogoutAsync,false,"\uF3B1");
+            actions.Children.Add(CardStyle.Flat(U("切换到 English","Switch to 中文"),Ui.Text(U("EN","中文"),12,true),()=>_=Run(()=>SwitchLanguageAsync(false)),36));
+            appearance=CardStyle.Flat("",Ui.Row(themeIcon,themeCaption),()=>{
+                string value=Prefs.Str("theme") switch{"dark"=>"light","light"=>"system",_=>"dark"};
+                Prefs["theme"]=value;ApplyTheme(value);SaveAppearance();
+            });
+            appearance.Padding=new(7,4,7,4);appearance.Height=34;actions.Children.Add(appearance);UpdateAppearance();
+            unreadDot.Visibility=Auth.Num("unreadSyncMessages")>0?Visibility.Visible:Visibility.Collapsed;
+            var envelope=new Grid{Width=23,Height=23,Children={new FontIcon{Glyph="\uE715",FontSize=18},unreadDot}};
+            actions.Children.Add(CardStyle.Flat(U("站内信与跨实例同步","Inbox and sync"),envelope,()=>Navigate("sync"),36));
+            actions.Children.Add(Icon("公告","\uEA8F",()=>Navigate("announcements")));
+            actions.Children.Add(Icon("设置","\uE713",()=>Navigate("settings")));
+            var signout=Icon("退出登录","\uF3B1",()=>_=Run(LogoutAsync));
             signout.Tag="signout";actions.Children.Add(signout);
         }else if(page is not ("starting" or "connecting" or "portable" or "error"))actions.Children.Add(Ui.Button("便携设置",()=>Navigate("portable"),false,"\uE713"));
         var menu=new MenuFlyout();
@@ -44,7 +55,7 @@ internal sealed partial class Studio
         if(tray.Active)Add("收起到系统托盘",tray.Hide,"\uE921");
         if(IsAdmin&&connected)Add("退出登录",()=>_=Run(LogoutAsync),"\uF3B1");
         menu.Items.Add(new MenuFlyoutSeparator());Add("退出绘坊",()=>_=Run(ExitAsync),"\uE7E8");
-        actions.Children.Add(new DropDownButton{Content=Localize.T(IsAdmin?"管理员":"更多"),Flyout=menu,MinHeight=34});
+        var extra=Icon(U("更多","More")+" · "+OnlineStatus,"\uE712",()=>{});extra.Flyout=menu;actions.Children.Add(extra);
         FitHeader(shell.ActualWidth);
         Localize.Apply(content);
     }
@@ -71,14 +82,25 @@ internal sealed partial class Studio
     }
     private Grid HomeView(){
         if(work!=null)return work;
-        var surface=new Grid{RowSpacing=8,Padding=new Thickness(16,8,16,14),MaxWidth=1820};
+        var surface=new Grid();
         surface.RowDefinitions.Add(new(){Height=Star});surface.RowDefinitions.Add(new(){Height=Auto});
         gallery=new Gallery(this);composer=new Composer(this);Grid.SetRow(composer,1);
+        var dock=composer;
+        surface.SizeChanged+=(_,e)=>{
+            bool small=e.NewSize.Width<640;double inset=small?12:16;
+            dock.Margin=new(inset,10,inset,Math.Clamp(e.NewSize.Height*.027,8,small?16:24));
+            dock.MaxHeight=Math.Max(116,e.NewSize.Height*.54);
+        };
         surface.Children.Add(gallery);surface.Children.Add(composer);work=surface;return surface;
     }
     public void RefreshGallery(bool newTask=false){if(newTask)gallery?.Refresh();else gallery?.RefreshInPlace();}
     public void ShowDetail(string id){if(!connected||!IsAdmin)return;ShowSheet("detail",new DetailPage(this,id));}
     public void Reuse(JsonObject task){Navigate("home");if(composer!=null)_=Run(()=>composer.ReuseAsync(task));}
+    public void EditOutputs(JsonObject task){
+        if(!connected||!IsAdmin||composer==null||composer.HasActiveWork)return;
+        if(page!="home")Navigate("home");
+        if(page=="home")_=Run(()=>composer.EditOutputsAsync(task));
+    }
     public void AddReference(byte[] bytes,string name){Navigate("home");if(composer!=null)_=Run(()=>composer.AddReferenceAsync(bytes,name));}
     public void AddEditedReference(EditResult edit,string name){Navigate("home");if(composer!=null)_=Run(()=>composer.AddEditedReferenceAsync(edit,name));}
     public void ShowEditor(FrameworkElement surface){
