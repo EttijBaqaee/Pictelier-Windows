@@ -15,7 +15,7 @@ internal sealed partial class Viewer : UserControl
 {
     private readonly Studio app;
     private readonly JsonObject task;
-    private readonly List<ViewerAsset> files;
+    private readonly List<ViewerAsset> assets, files;
     private readonly ViewerPrivacy privacy;
     private readonly bool full;
     private readonly Action<ViewerAsset>? changed;
@@ -42,6 +42,8 @@ internal sealed partial class Viewer : UserControl
     private readonly ViewerWrap tools = new();
     private readonly StackPanel film = Ui.Row();
     private readonly ScrollViewer strip;
+    private readonly TextBlock position = ViewerUi.Line("", 12);
+    private readonly Border carousel;
     private readonly Button previous;
     private readonly Button next;
     private readonly Button retry;
@@ -63,15 +65,16 @@ internal sealed partial class Viewer : UserControl
     private bool Hidden => privacy.IsHidden(TaskId);
     private string LayerMode => task.Obj("params").Str("annotation_mode") == "markup" ? "markup" : "mask";
     private ViewerAsset? Layer => Current.Id == task.Str("maskTargetImageId")
-        ? files.FirstOrDefault(a => a.Id == task.Str("maskImageId")) : null;
+        ? assets.FirstOrDefault(a => a.Id == task.Str("maskImageId")) : null;
 
-    public static void Open(Studio app, JsonObject task, string initial = "", Action<ViewerAsset>? returned = null)
+    public static void Open(Studio app, JsonObject task, string initial = "", Action<ViewerAsset>? returned = null, bool? outputs = null)
     {
-        if (ViewerMedia.Assets(task).Count == 0) { app.Notify("还没有可查看的作品。"); return; }
-        app.ShowEditor(new Viewer(app, task, initial, true, returned));
+        var view = new Viewer(app, task, initial, true, returned, outputs);
+        if (view.files.Count == 0) { app.Notify("还没有可查看的作品。"); return; }
+        app.ShowEditor(view);
     }
 
-    public Viewer(Studio app, JsonObject task, string initial, bool full, Action<ViewerAsset>? changed)
+    public Viewer(Studio app, JsonObject task, string initial, bool full, Action<ViewerAsset>? changed, bool? outputs = null)
     {
         this.app = app;
         this.task = task;
@@ -79,11 +82,17 @@ internal sealed partial class Viewer : UserControl
         this.changed = changed;
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
         VerticalContentAlignment = VerticalAlignment.Stretch;
-        files = ViewerMedia.Assets(task);
+        // The detail carousel navigates outputs only. Keep the full asset list for
+        // comparison and layer editing, even in a references-only lightbox.
+        assets = ViewerMedia.Assets(task);
+        if (!full) outputs = true;
+        files = outputs == null ? assets : assets.Where(a => a.Output == outputs &&
+            (a.Output || a.Id != task.Str("maskImageId") || a.Id == initial)).ToList();
         privacy = ViewerPrivacy.For(app);
         index = Math.Max(0, files.FindIndex(a => a.Id == initial));
         previous = ViewerUi.Icon("上一张", "\uE76B", () => Select(index - 1));
         next = ViewerUi.Icon("下一张", "\uE76C", () => Select(index + 1));
+        UpdateArrows();
         caption.VerticalAlignment = VerticalAlignment.Center;
         var header = ViewerUi.Columns((caption, true));
         if (full)
@@ -164,16 +173,36 @@ internal sealed partial class Viewer : UserControl
             arrow.Margin = new Thickness(9, 0, 9, 0);
             surface.Children.Add(arrow);
         }
-        strip = new ScrollViewer { Content = film, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-            HorizontalScrollMode = ScrollMode.Enabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            VerticalScrollMode = ScrollMode.Disabled, Visibility = files.Count > 1 ? Visibility.Visible : Visibility.Collapsed };
+        film.Spacing = 4;
+        strip = CardStyle.Rail(film);
+        strip.HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden;
+        strip.MaxWidth = full ? 560 : 288;
+        strip.SizeChanged += (_, _) => CenterThumbnail();
+        film.SizeChanged += (_, _) => CenterThumbnail();
+        strip.PointerWheelChanged += (_, e) => {
+            if (strip.ScrollableWidth <= 0) return;
+            var wheel = e.GetCurrentPoint(strip).Properties;
+            if (wheel.IsHorizontalMouseWheel) return;
+            strip.ChangeView(Math.Clamp(strip.HorizontalOffset - wheel.MouseWheelDelta * .6, 0, strip.ScrollableWidth), null, null, true);
+            e.Handled = true;
+        };
+        position.Foreground = CardStyle.Paint(0xffffff, 230);
+        position.HorizontalAlignment = HorizontalAlignment.Center;
+        var ribbon = Ui.Stack(strip, position); ribbon.Spacing = 4;
+        carousel = new Border { Child = ribbon, Padding = new(8, 6, 8, 6), CornerRadius = new(16),
+            Background = CardStyle.Paint(0, 145), HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Bottom, Margin = new(0, 0, 0, full ? 0 : 12),
+            Visibility = files.Count > 1 ? Visibility.Visible : Visibility.Collapsed };
+        if (!full) surface.Children.Add(carousel);
         var toolbar = new ScrollViewer { Content = tools, MaxHeight = 80, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalContentAlignment = HorizontalAlignment.Stretch, HorizontalScrollMode = ScrollMode.Disabled };
-        var grid = ViewerUi.Rows((header, false), (surface, true), (strip, false), (toolbar, false));
+        var grid = full ? ViewerUi.Rows((header, false), (surface, true), (carousel, false), (toolbar, false))
+                        : ViewerUi.Rows((header, false), (surface, true), (toolbar, false));
         grid.RowSpacing = 7;
         SizeChanged += (_, e) => {
             toolbar.MaxHeight = e.NewSize.Height < 385 ? 38 : full ? 126 : 80;
-            strip.Visibility = files.Count > 1 && e.NewSize.Height >= 275 ? Visibility.Visible : Visibility.Collapsed;
+            carousel.Visibility = files.Count > 1 && e.NewSize.Height >= 275 ? Visibility.Visible : Visibility.Collapsed;
+            if (!full) strip.MaxWidth = Math.Clamp(e.NewSize.Width * .7 - 16, 80, 288);
             grid.RowSpacing = e.NewSize.Height < 260 ? 3 : 7;
         };
         Content = grid;
@@ -203,6 +232,26 @@ internal sealed partial class Viewer : UserControl
         KeyboardAccelerators.Add(accelerator);
     }
 
+    private void UpdateArrows()
+    {
+        previous.Visibility = index > 0 ? Visibility.Visible : Visibility.Collapsed;
+        next.Visibility = index + 1 < files.Count ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void CenterThumbnail()
+    {
+        if (film.Children.Count <= index || strip.ViewportWidth <= 0) return;
+        var button = (Button)film.Children[index];
+        var x = button.TransformToVisual(film).TransformPoint(default).X + button.ActualWidth / 2;
+        strip.ChangeView(Math.Clamp(x - strip.ViewportWidth / 2, 0, strip.ScrollableWidth), null, null, true);
+    }
+
+    internal void RefreshPrivacy()
+    {
+        if (life == null) return;
+        BuildStrip(); Start(false);
+    }
+
     private void BuildStrip()
     {
         film.Children.Clear();
@@ -212,15 +261,20 @@ internal sealed partial class Viewer : UserControl
         {
             var file = files[i];
             int n = i;
-            var cell = new Grid { Width = 72, Height = 50 };
+            var cell = new Grid { CornerRadius = new(4) };
+            var number = ViewerUi.Line((i + 1).ToString(), 11);
+            number.Foreground = CardStyle.Paint(0xffffff, 200);
+            number.HorizontalAlignment = HorizontalAlignment.Center;
+            cell.Children.Add(number);
             var img = new Image { Stretch = Stretch.UniformToFill };
+            img.ImageOpened += (_, _) => number.Visibility = Visibility.Collapsed;
             cell.Children.Add(img);
-            var label = ViewerUi.Line(file.Label, 11);
-            label.Foreground = ViewerUi.Tint(255, 255, 255, 255);
-            cell.Children.Add(new Border { Child = label, Background = ViewerUi.Tint(164, 15, 23, 33),
-                Padding = new Thickness(5, 2, 5, 2), VerticalAlignment = VerticalAlignment.Bottom });
-            var button = new Button { Content = cell, Padding = new Thickness(2), BorderThickness = new Thickness(2), CornerRadius = new CornerRadius(8) };
+            var button = new Button { Content = cell, Width = full ? 52 : 36, Height = full ? 52 : 36,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch,
+                Padding = new(0), BorderThickness = new(2), CornerRadius = new(6), Background = CardStyle.Paint(0xffffff, 22) };
             button.Click += (_, _) => Select(n);
+            button.PointerEntered += (_, _) => button.Opacity = 1;
+            button.PointerExited += (_, _) => button.Opacity = n == index ? 1 : .7;
             film.Children.Add(ViewerUi.Hint(button, file.Description));
             if (Hidden) continue;
             var url = file.Preview;
@@ -260,7 +314,7 @@ internal sealed partial class Viewer : UserControl
             index = Math.Max(0, files.FindIndex(a => a.Id == file.Id));
             BuildStrip();
             Start(false);
-        });
+        }, outputs: true);
     }
 
     private void Close()
@@ -308,13 +362,17 @@ internal sealed partial class Viewer : UserControl
         if (!full) changed?.Invoke(file);
         caption.Text = files.Count > 1 ? $"{index + 1} / {files.Count}    {file.Description}" : file.Description;
         ViewerUi.Hint(caption, file.Description);
-        previous.IsEnabled = index > 0;
-        next.IsEnabled = index + 1 < files.Count;
-        previous.Visibility = next.Visibility = files.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        UpdateArrows();
         zoom.Visibility = file.Video || Hidden ? Visibility.Collapsed : Visibility.Visible;
+        position.Text = $"{index + 1} / {files.Count}";
         for (int i = 0; i < film.Children.Count; i++)
-            ((Button)film.Children[i]).BorderBrush = ViewerUi.Tint((byte)(i == index ? 255 : 0));
-        if (film.Children.Count > 0) strip.ChangeView(Math.Max(0, index * 88 - (strip.ViewportWidth - 80) / 2), null, null, true);
+        {
+            var button = (Button)film.Children[i];
+            button.BorderBrush = i == index ? CardStyle.Paint(0x60a5fa) : CardStyle.Paint(0xffffff, 76);
+            button.Opacity = i == index ? 1 : .7;
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetItemStatus(button, i == index ? CardStyle.L("已选中", "Selected") : "");
+        }
+        CenterThumbnail();
         BuildTools(ct, showLayer);
         if (Hidden) { Notice("已隐藏本任务的图片和视频", "显示作品"); return; }
         if (file.Video && !play)
@@ -341,6 +399,7 @@ internal sealed partial class Viewer : UserControl
 
     private void Notice(string message, string? action = null)
     {
+        info.VerticalAlignment = VerticalAlignment.Center;
         info.Visibility = message.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         note.Text = message;
         spinner.IsActive = message.Length > 0 && action == null;
@@ -375,7 +434,7 @@ internal sealed partial class Viewer : UserControl
             tools.Children.Add(Ui.Button("适应", () => Zoom(1)));
             populating = true;
             comparisons.Clear();
-            comparisons.AddRange(files.Where(a => !a.Video && a != file).OrderBy(a => a.Output == file.Output));
+            comparisons.AddRange(assets.Where(a => !a.Video && a != file).OrderBy(a => a.Output == file.Output));
             compare.Items.Clear();
             compare.Items.Add("不对比");
             foreach (var candidate in comparisons) compare.Items.Add("对比 " + candidate.Label);
@@ -418,6 +477,19 @@ internal sealed partial class Viewer : UserControl
         if (result != null) app.AddEditedReference(result, Path.ChangeExtension(file.Name, ".png"));
     }
 
+    private async Task ShowWhileLoadingAsync(ViewerAsset file, CancellationToken ct)
+    {
+        try
+        {
+            var preview = await ViewerMedia.PictureAsync(app, file.Preview, 720, ct);
+            if (ct.IsCancellationRequested || Hidden || primary.Source != null || !spinner.IsActive) return;
+            primary.Source = preview;
+            info.VerticalAlignment = VerticalAlignment.Top;
+            Fit();
+        }
+        catch (Exception) { /* The optional preview never blocks the original. */ }
+    }
+
     private async Task LoadAsync(ViewerAsset file, CancellationToken ct, bool showLayer)
     {
         Notice(file.Video ? "正在加载视频…" : "正在加载原图…");
@@ -426,11 +498,7 @@ internal sealed partial class Viewer : UserControl
             if (file.Video) await PlayAsync(file, ct);
             else if (showLayer && Layer is { } layer)
             {
-                var photo = await app.Api.BytesAsync(ViewerMedia.Required(file), ct);
-                var overlay = await app.Api.BytesAsync(ViewerMedia.Required(layer), ct);
-                var combined = await ImageEditor.PreviewAsync(photo, overlay, LayerMode);
-                ct.ThrowIfCancellationRequested();
-                var image = await Ui.BitmapAsync(combined);
+                var image = await ViewerMedia.LayerPreviewAsync(app, file, layer, LayerMode, ct);
                 ct.ThrowIfCancellationRequested();
                 primary.Source = image;
                 caption.Text = ViewerUi.Join(file.Label, LayerMode == "markup" ? "标注预览" : "遮罩预览", "下载和复制保留原图");
@@ -438,6 +506,8 @@ internal sealed partial class Viewer : UserControl
             }
             else
             {
+                if (file.Bytes > 1048576 && file.Preview.Length > 0 && file.Preview != file.Route)
+                    _ = ShowWhileLoadingAsync(file, ct);
                 var image = await ViewerMedia.PictureAsync(app, ViewerMedia.Required(file), 0, ct);
                 ct.ThrowIfCancellationRequested();
                 primary.Source = image;

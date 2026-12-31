@@ -90,7 +90,8 @@ internal sealed partial class Composer : UserControl
         var card = CardStyle.Panel(content, 24, 16);
         foreach (var control in new Control[] { provider, parameters, attach, size, more, send }) control.CornerRadius = new(12);
         CardStyle.Theme(card, dark => {
-            card.Background = CardStyle.Paint(dark ? 0x1c1c1f : 0xffffff, 249);
+            var tint = CardStyle.Paint(dark ? 0x18181b : 0xffffff).Color;
+            card.Background = new AcrylicBrush { TintColor = tint, TintOpacity = dark ? .90 : .94, FallbackColor = tint };
             card.BorderBrush = CardStyle.Paint(dark ? 0xffffff : 0x18181b, 24);
             prompt.Background = provider.Background = size.Background = CardStyle.Paint(0xffffff, dark ? (byte)9 : (byte)150);
             prompt.BorderBrush = provider.BorderBrush = size.BorderBrush = CardStyle.Paint(dark ? 0xffffff : 0x18181b, 24);

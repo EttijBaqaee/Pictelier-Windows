@@ -1,23 +1,26 @@
-# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> Pictelier for Windows · 0.3.66.30 R6
+# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> Pictelier for Windows · 0.3.66.31 R1
 
 [![简体中文](https://img.shields.io/badge/简体中文-Readme-lightgrey)](README.md) [![English](https://img.shields.io/badge/English-Current-blue)](README.en.md)
 
 Pictelier is a portable AI image and video studio for Windows. Create and edit in a native WinUI 3 workspace, keep your gallery and task history on your own computer, and optionally open the same gallery to phones and other devices through the bundled web service.
 
-**[Download Windows x64](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.30-win.6/Pictelier-0.3.66.30-Windows-x64.zip)** · [Latest release](https://github.com/EttijBaqaee/Pictelier-Windows/releases/latest) · [Full guide (Chinese)](portable/使用说明.txt) · [Docker / 1Panel edition](https://github.com/EttijBaqaee/pictelier)
+**[Download Windows x64](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.31-win.1/Pictelier-0.3.66.31-Windows-x64.zip)** · [Latest release](https://github.com/EttijBaqaee/Pictelier-Windows/releases/latest) · [Full guide (Chinese)](portable/使用说明.txt) · [Docker / 1Panel edition](https://github.com/EttijBaqaee/pictelier)
 
 > Choose the **Windows-x64** ZIP, not GitHub's automatic source archives. No separate Docker, Node.js or WebView2 installation is needed. No models, provider credentials or credits are included. Generation requests go to the provider you configure and may incur charges.
 
-## What's new in 0.3.66.30 R6
+## What's new in 0.3.66.31 R1
 
-- **Web gallery:** the floating composer now has a denser frosted background. Browse, scroll and select works on either side. The last row and page controls can scroll fully above the composer, even with references or multi-select active.
-- Native WinUI 3 gallery cards adapt to one, two or three columns. Select multiple works and append outputs without losing a draft. The composer has dedicated space, settings have four tabs and expanded web sync details no longer overlap search or pagination.
-- The receiver separates sender hours, active schedule and unsaved changes. Refresh hours without transferring media. Daily hours are fixed in UTC and converted to your browser or Windows time zone. Existing grants retain their original hours.
-- Progress identifies direction and the masked peer. If a stale connection is still held, the receiver backs off and resumes verified progress. Restart transfers that already failed on an older build manually.
+- **WinUI 3 gallery:** browse and select works beside the floating composer. The last row clears it as its height changes. The parameter scrollbar now sits below the labels.
+- **Paging and large images:** visible cards load first, unchanged cards are reused and off-page requests are cancelled. Previews appear while originals load. An authenticated PNG thumbnail fallback handles missing WebP codecs.
+- **Details:** references appear below the prompt. Only outputs cycle in the viewer, with two-column parameter cards for the selected image.
+- **Sync:** after a brief interruption before commit, the receiver makes bounded retries. It verifies the identity, grant and manifest digest, skips verified files and resumes at the byte offset of the partial file. Each whole file is still checked. Offsets expire when the job ends or the service restarts.
+- **Failed tasks:** sync carries recognized HTTP, network or provider codes, not raw responses. Sync again to fill in missing codes for the same source, task and owner. There is no need to delete works, existing errors are preserved and the source must have retained the code.
+- **Admin inbox:** delete a single message, mark all as read or confirm deletion of read messages only. A temporary interruption during transfer no longer triggers a false schedule-disabled notice on recovery.
+- **Mobile web:** notifications stay centered without clipping as they appear.
 
 Artwork, settings and management tools now open as native cards over the gallery. Click the backdrop, use × or press Esc to go back one layer without losing your gallery position or draft. Arrow keys switch media. Long prompts scroll independently of the preview and actions.
 
-Under **Cross-instance sync → Issue & authorize**, the source administrator can set a shared sync upload limit. New and upgraded installations without a saved value default to **5 MiB/s**. Set 0.001–1024 MiB/s or explicitly enter 0 for unlimited. Changes apply during a transfer; web downloads are unaffected. Before commit the receiver can reconnect, reauthenticate, compare the entire manifest and resume from the first unverified file. Temporary progress does not survive a restart or the end of a job.
+Under **Cross-instance sync → Issue & authorize**, the source administrator can set a shared sync upload limit. New and upgraded installations without a saved value default to **5 MiB/s**. Set 0.001–1024 MiB/s or explicitly enter 0 for unlimited. Changes apply during a transfer; web downloads are unaffected.
 
 ## Get started
 
@@ -28,16 +31,16 @@ Under **Cross-instance sync → Issue & authorize**, the source administrator ca
 
 Pictelier supports multiple provider protocols, masks and markup, reusable tasks, archives, access codes, backups and cross-instance sync. Model capabilities vary. Use HTTP only on trusted networks. Set up HTTPS and access controls before exposing the web service externally.
 
-## Sync and networking features carried over from R2
+## Sync and networking
 
-For Docker peers, [pull the revised .30 image and recreate the container](https://github.com/EttijBaqaee/pictelier/releases/tag/v0.3.66.30), even if already on `.30`. Update the source first.
+Pause submissions, drain the queue, stop the app and back up settings, data and `APP_SECRET`. Upgrade the source first, then the receiver. Keep the mount. Pin and pull `ghcr.io/ettijbaqaee/pictelier:0.3.66.31` or import the [offline image](https://github.com/EttijBaqaee/pictelier/releases/tag/v0.3.66.31), then recreate the container. A restart alone will not update it. Confirm cross-core upgrades to [Windows 0.3.66.31 R1](https://github.com/EttijBaqaee/Pictelier-Windows/releases/tag/v0.3.66.31-win.1) manually. Keep valid pairings if the saved URL matches the source home URL. Both peers need the new capabilities for byte-level resume and error-code repair.
 
 - **Background sync:** switching pages or closing the browser does not stop a transfer. Submissions and dispatch pause; drafts and manual pauses survive. Access-code users can sign in and out, search, view and download their works, without sync details or controls. Stopping requires administrator confirmation.
 - **Connection and diagnostics:** independent deadlines, bounded retries and three consecutive missed heartbeats before declaring heartbeat loss. Progress uses actual required bytes and files, with reuse and skips counted separately. Check both admin logs by sync ID for the slot, trigger, failure stage and commit state.
 - **Per-grant hours and automatic sync:** edit either without pairing again. Disabling cancels scheduled reservations only. Existing transfers and manual requests continue. Restoring permission does not restart scheduling.
 - **Optional dual stack:** choose `::` in Portable settings → Service and access for both IPv4 and IPv6. Review firewall rules. IPv4 remains the default. Desktop-only mode still uses a private named pipe with no TCP listener.
 
-> **Update both the source and the receiver to .30.** Keep a valid pairing if the saved URL already points to the source's home page. Otherwise, enter its home URL and pair again with a new code. If you use a proxy, replace the [old sync rule](#sync-nginx).
+> **Update both the source and the receiver to .31.** Keep a valid pairing if the saved URL already points to the source's home page. Otherwise, enter its home URL and pair again with a new code. If you use a proxy, replace the [old sync rule](#sync-nginx).
 
 1. **Source:** enable the web service and **Portable settings → Uploads and sync → Allow as a sync source**. The seventh field in **Access paths**, **Sync service** (`SYNCSERVER_BASE_PATH`), is independent of both home and API paths. Enter `/s/` for `/s/syncserver`. Leave it blank or enter `/` for `/syncserver`. Sync no longer uses `/api`.
 2. **Receiver:** under **Receive works**, enter only the **source's home URL**, including its home prefix (`APP_BASE_PATH`). Do not append `/api` or `/syncserver`. **Check connection** needs no pairing code and reports only whether sync is enabled. Once enabled, pair with a 16-character one-time code from **Codes & grants** on the source.
@@ -83,11 +86,11 @@ To recover after reinstalling Windows, work on a copy of a complete offline data
 ## Verification and source
 
 ```powershell
-Get-FileHash .\Pictelier-0.3.66.30-Windows-x64.zip -Algorithm SHA256
+Get-FileHash .\Pictelier-0.3.66.31-Windows-x64.zip -Algorithm SHA256
 ```
 
-Compare the result with [SHA256SUMS.txt](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.30-win.6/SHA256SUMS.txt). This x64 build is unsigned. The reference environment is Windows 11 24H2. Other desktop Windows versions have not been individually verified. Media playback and codecs depend on system components.
+Compare the result with [SHA256SUMS.txt](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.31-win.1/SHA256SUMS.txt). This x64 build is unsigned. The reference environment is Windows 11 24H2. Other desktop Windows versions have not been individually verified. Media playback and codecs depend on system components.
 
-The [matching source bundle](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.30-win.6/Pictelier-0.3.66.30-Windows-source.zip) comes from `v0.3.66.30-win.6` in this Windows repository. It includes the web app, server, native desktop app, local service manager and updater, but no Docker release workflows.
+The [matching source bundle](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.31-win.1/Pictelier-0.3.66.31-Windows-source.zip) comes from `v0.3.66.31-win.1` in this Windows repository. It includes the web app, server, native desktop app, local service manager and updater, but no Docker release workflows.
 
 Released under [AGPL-3.0-only](LICENSE). See [NOTICE](NOTICE) for upstream attributions and font licenses. Offer corresponding source to network users of modified versions as required by the license. The separate [FFmpeg](https://ffmpeg.org/) executable is LGPLv3+; the program ZIP includes notices, the [source snapshot](https://github.com/FFmpeg/FFmpeg/tree/c9f829d6537c35a5754b54464cc884e3ad4b69ac), [build scripts](https://github.com/FFmpeg-Builds/FFmpeg-Builds/tree/a6222845551dbde93de4ada2df6b9e3b0057830a) and dependency information in `licenses/ffmpeg/`. Other components retain their respective licenses.

@@ -73,7 +73,7 @@ internal static class WindowsFeedTests
         Check(File.Exists(Path.Combine(Service.Home, ".test-only")), "isolated QA directory required");
         using (var upgrade = List(Item(WindowsBuild.Tag), Item("v0.3.66.28-win.2", draft: true)))
         {
-            foreach (string previous in new[] { "v0.3.66.28-win.1", "v0.3.66.28-win.2", "v0.3.66.29-win.1", "v0.3.66.30-win.1", "v0.3.66.30-win.2", "v0.3.66.30-win.3", "v0.3.66.30-win.4", "v0.3.66.30-win.5" })
+            foreach (string previous in new[] { "v0.3.66.28-win.1", "v0.3.66.28-win.2", "v0.3.66.29-win.1", "v0.3.66.30-win.1", "v0.3.66.30-win.2", "v0.3.66.30-win.3", "v0.3.66.30-win.4", "v0.3.66.30-win.5", "v0.3.66.30-win.6" })
             {
                 var offer = await upgrade.LatestAsync(previous, false, default);
                 Check(offer != null && offer.Tag == WindowsBuild.Tag && offer.Core == WindowsBuild.Core &&

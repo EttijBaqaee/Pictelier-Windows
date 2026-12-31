@@ -117,6 +117,18 @@ internal sealed class ApiClient : IDisposable
         if(!r.IsSuccessStatusCode)await ReadJson(r,ct);
         return await r.Content.ReadAsByteArrayAsync(ct);
     }
+    // HttpClient already buffers ResponseContentRead. Keep that seekable buffer
+    // alive through image decoding instead of copying it into two more arrays.
+    public async Task<T> ReadMediaAsync<T>(string route,Func<Stream,Task<T>> decode,CancellationToken ct)
+    {
+        using var ttl=CancellationTokenSource.CreateLinkedTokenSource(ct);
+        ttl.CancelAfter(TimeSpan.FromMinutes(3));
+        using var response=await client.GetAsync(Resolve(route),HttpCompletionOption.ResponseContentRead,ttl.Token);
+        if(!response.IsSuccessStatusCode)await ReadJson(response,ttl.Token);
+        using var stream=await response.Content.ReadAsStreamAsync(ttl.Token);
+        ct.ThrowIfCancellationRequested();
+        return await decode(stream);
+    }
     public async Task DownloadAsync(string route,string destination,CancellationToken ct=default,IProgress<long>? progress=null)
     {
         using var ttl=CancellationTokenSource.CreateLinkedTokenSource(ct);

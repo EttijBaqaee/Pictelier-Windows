@@ -9,12 +9,28 @@ namespace Pictelier;
 
 internal sealed partial class Gallery
 {
-    private sealed record Tile(JsonObject Data, Border Shell, Border Ring, Button Box, Image Thumbnail,
-        string Url, bool Blurred, bool Alias, TextBlock Title, TextBlock Stamp, ScrollViewer Tags,
-        Grid Commands, Button? Privacy, Button Hit, Grid Preview)
+    // Every long-lived handler on a reusable card reads this same target.
+    // Menus and flyouts take their own snapshot when created/opened.
+    private sealed class CardTarget(JsonObject task, ViewerAsset? file)
     {
-        public string Id { get; } = Data.Str("id");
-        public bool Fetching { get; set; }
+        public JsonObject Data = task;
+        public ViewerAsset? File = file;
+        public string Id => Data.Str("id");
+    }
+
+    private sealed record Tile(CardTarget Target, Border Shell, Border Ring, Button Box, Image Thumbnail,
+        bool Blurred, bool Alias, TextBlock Title, TextBlock Stamp, ScrollPresenter Tags,
+        Grid Commands, Button? Privacy, Button Hit, Grid Preview, Button Badge, StackPanel Placeholder)
+    {
+        public JsonObject Data => Target.Data;
+        public string Id => Target.Id;
+        public string Url => Target.File?.Preview ?? "";
+        public CancellationTokenSource? PreviewLoad { get; set; }
+        public void CancelPreview()
+        {
+            var load = PreviewLoad; PreviewLoad = null;
+            load?.Cancel();
+        }
     }
 
     private static string Ratio(int width, int height)
@@ -54,7 +70,7 @@ internal sealed partial class Gallery
         return Localize.T(ViewerMedia.Step(task.Str("currentStep", "running"))) + "…";
     }
 
-    private ScrollViewer CardTags(JsonObject task)
+    private StackPanel TagRow(JsonObject task)
     {
         var row = Ui.Row(); row.Spacing = 6;
         bool video = task.Str("taskType") == "video";
@@ -101,12 +117,23 @@ internal sealed partial class Gallery
         }
         if (task.Str("maskImageId") != "") row.Children.Add(Tag("mask", color: 0x3b82f6));
         if (app.IsAdmin && task.Str("providerProfileModel") is { Length: > 0 } model) row.Children.Add(Tag(model));
-        var rail = Rail(row); rail.Height = 32;
+        return row;
+    }
+
+    private ScrollPresenter CardTags(JsonObject task)
+    {
+        var rail = new ScrollPresenter {
+            Content = TagRow(task), ContentOrientation = ScrollingContentOrientation.Horizontal,
+            HorizontalScrollMode = ScrollingScrollMode.Enabled, VerticalScrollMode = ScrollingScrollMode.Disabled,
+            ZoomMode = ScrollingZoomMode.Disabled, MinHeight = 26,
+        };
         rail.PointerWheelChanged += (_, e) => {
             if (rail.ScrollableWidth <= 0) return;
-            double x = Math.Clamp(rail.HorizontalOffset - e.GetCurrentPoint(rail).Properties.MouseWheelDelta * .58, 0, rail.ScrollableWidth);
+            var wheel = e.GetCurrentPoint(rail).Properties;
+            if (wheel.IsHorizontalMouseWheel) return;
+            double x = Math.Clamp(rail.HorizontalOffset - wheel.MouseWheelDelta * .58, 0, rail.ScrollableWidth);
             if (Math.Abs(rail.HorizontalOffset - x) < 1) return;
-            e.Handled = true; rail.ChangeView(x, null, null, true);
+            e.Handled = true; rail.ScrollTo(x, 0, new ScrollingScrollOptions(ScrollingAnimationMode.Disabled));
         };
         return rail;
     }
@@ -119,12 +146,13 @@ internal sealed partial class Gallery
             Background = amber ? Paint(0x451a03, 230) : Paint(0, 153), IsHitTestVisible = false };
     }
 
-    private static Grid Cover(JsonObject task, ViewerAsset? file, Image image, bool blur)
+    private static Grid Cover(JsonObject task, ViewerAsset? file, Image image, bool blur, out StackPanel placeholder)
     {
         bool running = task.Str("status") == "running", error = task.Str("status") == "error";
         var cover = new Grid { Width = 160, Height = 160, CornerRadius = new(11, 0, 0, 11), IsHitTestVisible = false };
         Theme(cover, dark => cover.Background = dark ? Paint(0, 51) : Paint(0xf3f4f6));
         var center = Ui.Stack(); center.Spacing = 6; center.Margin = new(10, 20, 10, 10); center.VerticalAlignment = VerticalAlignment.Center;
+        placeholder = center;
         void Line(string value, bool red = false, int lines = 1)
         {
             var text = ViewerUi.Line(value, lines > 1 ? 11 : 12, false, lines);
@@ -171,8 +199,9 @@ internal sealed partial class Gallery
         return cover;
     }
 
-    private Button StampButton(JsonObject task, ViewerAsset? file, Image image, TextBlock stamp)
+    private Button StampButton(CardTarget target, Image image, TextBlock stamp)
     {
+        var task = target.Data; var file = target.File;
         bool video = task.Str("taskType") == "video";
         bool done = task.Str("status") == "done";
         var clock = Icon(Mark.Clock, 12, 0xffffff);
@@ -188,12 +217,12 @@ internal sealed partial class Gallery
         if (done && !video && file?.Size == "") image.ImageOpened += (_, _) => {
             if (image.Source is BitmapSource bitmap && !privacy.IsHidden(task.Str("id"))) SetStamp(bitmap.PixelWidth, bitmap.PixelHeight);
         };
-        string id = task.Str("id");
-        var badge = Flat(Localize.T("任务号") + " · " + id, pair, () => { });
+        var badge = Flat(Localize.T("任务号") + " · " + target.Id, pair, () => { });
         badge.Padding = new(6, 2, 6, 2); badge.CornerRadius = new(4); badge.Background = Paint(0, 128);
         badge.Resources["ButtonBackgroundPointerOver"] = Paint(0, 175);
         var pop = new Flyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft };
         pop.Opening += (_, _) => {
+            string id = target.Id;
             var number = Ui.Text(id, 12); number.IsTextSelectionEnabled = true;
             var stack = Ui.Stack(Ui.Text("任务号", 11, false, true), number, Ui.Button("复制任务号", () => { app.Copy(id); pop.Hide(); }));
             stack.Width = 196; stack.Spacing = 6; pop.Content = stack;
@@ -232,34 +261,61 @@ internal sealed partial class Gallery
 
     private void ToggleCover(string id) { privacy.Toggle(id); Repaint(); }
 
+    private static string CardPrompt(JsonObject task) => string.IsNullOrWhiteSpace(task.Str("prompt"))
+        ? L("(无提示词)", "(No prompt)") : task.Str("prompt");
+
+    // Rebind only between pages, not under a pointer while scrolling. Special
+    // states have their own overlays, stamp listeners or command styling.
+    private bool Rebind(Tile tile, JsonObject task, bool alias)
+    {
+        static bool Standard(JsonObject t) => t.Str("taskType") == "image" && t.Str("status") == "done" &&
+            t["settlement"] == null && t.Arr("outputImages").Count > 0;
+        if (!Standard(tile.Data) || !Standard(task) || tile.Alias != alias || tile.Blurred != privacy.IsHidden(task.Str("id")) ||
+            tile.Data.Flag("isFavorite") != task.Flag("isFavorite") || tile.Data.Flag("isArchived") != task.Flag("isArchived") ||
+            tile.Data.Arr("outputImages").Count != task.Arr("outputImages").Count ||
+            tile.Target.File is not { Video: false, Width: > 0, Height: > 0 }) return false;
+        var file = ViewerMedia.Assets(task).FirstOrDefault(a => a.Output);
+        if (file is not { Video: false, Width: > 0, Height: > 0 }) return false;
+        tile.CancelPreview();
+        tile.Hit.ContextFlyout?.Hide(); tile.Badge.Flyout?.Hide();
+        tile.Thumbnail.Source = null; tile.Placeholder.Visibility = Visibility.Visible;
+        tile.Target.Data = task; tile.Target.File = file;
+        tile.Title.Text = CardPrompt(task); tile.Stamp.Text = Ratio(file.Width, file.Height);
+        ViewerUi.Hint(tile.Badge, Localize.T("任务号") + " · " + tile.Id);
+        tile.Hit.ContextFlyout = ContextActions(task, file, tile.Blurred);
+        tile.Tags.Content = TagRow(task);
+        if (tile.Tags.HorizontalOffset != 0) tile.Tags.ScrollTo(0, 0, new ScrollingScrollOptions(ScrollingAnimationMode.Disabled));
+        return true;
+    }
+
     private Tile BuildTile(JsonObject task, Tile? old)
     {
         string id = task.Str("id");
         var file = ViewerMedia.Assets(task).FirstOrDefault(a => a.Output);
+        var target = new CardTarget(task, file);
         bool blur = privacy.IsHidden(id), running = task.Str("status") == "running";
         bool starred = task.Flag("isFavorite"), stored = task.Flag("isArchived");
         var url = file?.Preview ?? "";
         var image = new Image { Stretch = Stretch.UniformToFill };
-        var preview = Cover(task, file, image, blur);
+        var preview = Cover(task, file, image, blur, out var placeholder);
         var stamp = ViewerUi.Line("", 12);
-        var badge = StampButton(task, file, image, stamp);
+        var badge = StampButton(target, image, stamp);
         if (old != null && old.Blurred == blur && old.Url == url && url != "") image.Source = old.Thumbnail.Source;
         var badges = Ui.Row(); badges.Spacing = 4; badges.Margin = new(6);
         badges.VerticalAlignment = VerticalAlignment.Top; badges.HorizontalAlignment = HorizontalAlignment.Left;
         if (task.Str("taskType") == "video") badges.Children.Add(OverlayLabel(Localize.T("视频")));
         badges.Children.Add(badge);
-        string prompt = task.Str("prompt");
-        var title = ViewerUi.Line(string.IsNullOrWhiteSpace(prompt) ? L("(无提示词)", "(No prompt)") : prompt, 14, false, 3);
+        var title = ViewerUi.Line(CardPrompt(task), 14, false, 3);
         title.LineHeight = 22; title.VerticalAlignment = VerticalAlignment.Top; title.IsHitTestVisible = false;
         Theme(title, dark => title.Foreground = Paint(dark ? 0xd1d5db : 0x374151));
         var tags = CardTags(task);
-        var star = ActionIcon(starred ? Localize.T("取消收藏") : L("收藏记录", "Favorite"), Mark.Star, () => Change(task, "isFavorite"), starred);
-        var store = ActionIcon(stored ? Localize.T("取消归档") : L("归档记录", "Archive"), Mark.Archive, () => Change(task, "isArchived"), stored);
-        var reuse = ActionIcon(Localize.T("复用配置"), Mark.Reuse, () => app.Reuse(task));
-        var edit = ActionIcon(L("编辑输出", "Edit outputs"), Mark.Edit, () => app.EditOutputs(task));
+        var star = ActionIcon(starred ? Localize.T("取消收藏") : L("收藏记录", "Favorite"), Mark.Star, () => Change(target.Data, "isFavorite"), starred);
+        var store = ActionIcon(stored ? Localize.T("取消归档") : L("归档记录", "Archive"), Mark.Archive, () => Change(target.Data, "isArchived"), stored);
+        var reuse = ActionIcon(Localize.T("复用配置"), Mark.Reuse, () => app.Reuse(target.Data));
+        var edit = ActionIcon(L("编辑输出", "Edit outputs"), Mark.Edit, () => app.EditOutputs(target.Data));
         edit.IsEnabled = task.Arr("outputImages").Count > 0;
         if (!edit.IsEnabled) edit.Opacity = .3;
-        var remove = ActionIcon(Localize.T("删除记录"), Mark.Delete, () => Change(task, "delete"));
+        var remove = ActionIcon(Localize.T("删除记录"), Mark.Delete, () => Change(target.Data, "delete"));
         var commands = ViewerUi.Columns((star, true), (store, true), (reuse, true), (edit, true), (remove, true));
         commands.Height = 28; commands.ColumnSpacing = 0; commands.MaxWidth = 160;
         foreach (var b in commands.Children.OfType<Button>()) { b.Width = double.NaN; b.MaxWidth = 28; b.HorizontalAlignment = HorizontalAlignment.Stretch; }
@@ -267,10 +323,10 @@ internal sealed partial class Gallery
         // inside their cells rather than clipping a fixed-width button row.
         var right = new Grid { Children = { commands } };
         right.SizeChanged += (_, e) => commands.Margin = new(Math.Max(0, e.NewSize.Width - 160), 0, 0, 0);
-        var info = ViewerUi.Rows((title, true), (tags, false), (right, false));
+        var info = ViewerUi.Rows((title, true), (TagStrip(tags), false), (right, false));
         info.RowSpacing = 5; info.Padding = new(12);
         var content = ViewerUi.Columns((preview, false), (info, true)); content.ColumnSpacing = 0;
-        var hit = Flat(L("查看详情；按住 Ctrl 多选", "Details · Ctrl-click to select"), "", () => OpenOrSelect(id));
+        var hit = Flat(L("查看详情；按住 Ctrl 多选", "Details · Ctrl-click to select"), "", () => OpenOrSelect(target.Id));
         hit.Tag = "task-hit"; hit.CornerRadius = new(11); hit.HorizontalAlignment = HorizontalAlignment.Stretch; hit.VerticalAlignment = VerticalAlignment.Stretch;
         hit.Resources["ButtonBackgroundPointerOver"] = Paint(0, 0);
         hit.Resources["ButtonBackgroundPressed"] = Paint(0x94a3b8, 16);
@@ -278,7 +334,7 @@ internal sealed partial class Gallery
         if (task.Str("status") == "error") ToolTipService.SetToolTip(hit, task.Str("error", Localize.T("生成失败")));
         var ring = new Border { IsHitTestVisible = false, CornerRadius = new(11), BorderThickness = new(2) };
         var body = new Grid { Children = { hit, content, badges, ring } };
-        var box = Flat(Localize.T("选择这条记录"), Icon(Mark.Tick, 13, 0xffffff), () => ToggleSelection(id), 20);
+        var box = Flat(Localize.T("选择这条记录"), Icon(Mark.Tick, 13, 0xffffff), () => ToggleSelection(target.Id), 20);
         box.CornerRadius = new(10); box.Background = Paint(0x3b82f6); box.Margin = new(0, 8, file == null ? 8 : 40, 0);
         box.HorizontalAlignment = HorizontalAlignment.Right; box.VerticalAlignment = VerticalAlignment.Top;
         box.Resources["ButtonBackgroundPointerOver"] = Paint(0x2563eb);
@@ -287,7 +343,7 @@ internal sealed partial class Gallery
         if (file != null)
         {
             string tip = blur ? L("取消模糊预览图", "Unblur preview") : L("模糊预览图", "Blur preview");
-            privacyButton = Flat(tip, Icon(blur ? Mark.Eye : Mark.Hide, 16, 0xffffff), () => ToggleCover(id), 28);
+            privacyButton = Flat(tip, Icon(blur ? Mark.Eye : Mark.Hide, 16, 0xffffff), () => ToggleCover(target.Id), 28);
             privacyButton.Background = blur ? Paint(0x3b82f6, 218) : Paint(0, 102);
             privacyButton.Resources["ButtonBackgroundPointerOver"] = blur ? Paint(0x2563eb) : Paint(0, 145);
             privacyButton.BorderThickness = new(1); privacyButton.BorderBrush = Paint(0xffffff, 78);
@@ -311,7 +367,7 @@ internal sealed partial class Gallery
         Theme(shell, Skin);
         shell.PointerEntered += (_, _) => { hover = true; shell.Shadow ??= new ThemeShadow(); Skin(Dark(shell)); };
         shell.PointerExited += (_, _) => { hover = false; Skin(Dark(shell)); };
-        WireTouch(hit, id);
-        return new(task, shell, ring, box, image, url, blur, app.Prefs.Flag("showUsageCodeAliasOnTaskCard"), title, stamp, tags, commands, privacyButton, hit, preview);
+        WireTouch(hit, target);
+        return new(target, shell, ring, box, image, blur, app.Prefs.Flag("showUsageCodeAliasOnTaskCard"), title, stamp, tags, commands, privacyButton, hit, preview, badge, placeholder);
     }
 }

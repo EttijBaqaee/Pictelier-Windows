@@ -11,6 +11,8 @@ $null=New-Item -Type Directory -Path $sd,"$dest\src\public","$core\desktop"
 Get-ChildItem -LiteralPath "$PSScriptRoot\..\native" -File |Where-Object { $_.Name -notin 'App.xaml.cs','Tray.cs' }|Copy-Item -Destination $sd
 Copy-Item -LiteralPath "$PSScriptRoot\NativeSmoke.cs" -Destination "$sd\App.xaml.cs"
 Copy-Item -LiteralPath "$PSScriptRoot\WindowsFeedTests.cs" -Destination $sd
+Copy-Item -LiteralPath "$PSScriptRoot\GalleryBench.cs" -Destination $sd
+Copy-Item -LiteralPath "$PSScriptRoot\gallery-samples.cjs" -Destination $target
 Copy-Item -LiteralPath "$PSScriptRoot\..\windows-version.txt" -Destination "$dest\src\portable"
 Copy-Item -LiteralPath "$PSScriptRoot\..\..\public\favicon.ico","$PSScriptRoot\..\..\public\pwa-icon-192.png" -Destination "$dest\src\public"
 & $dotnet restore "$sd\Pictelier.csproj" -r win-x64 -p:Platform=x64 --locked-mode --source $env:NUGET_PACKAGES --disable-build-servers

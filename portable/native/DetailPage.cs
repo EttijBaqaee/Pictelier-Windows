@@ -34,6 +34,8 @@ internal sealed partial class DetailPage : UserControl
         VerticalContentAlignment = VerticalAlignment.Stretch;
         this.id = id;
         route = ViewerMedia.TaskRoute(id);
+        parameterSection = Ui.Stack(Ui.Text("参数配置", 12, true, true), parameterGrid);
+        parameterSection.Spacing = 8;
         data.VerticalAlignment = VerticalAlignment.Top;
         feedback.Visibility = Visibility.Collapsed;
         refresh = ViewerUi.Icon("刷新任务", "\uE72C", Reload);
@@ -59,7 +61,7 @@ internal sealed partial class DetailPage : UserControl
         Content = layout;
         poll.Tick += (_, _) => { poll.Stop(); Reload(); };
         Loaded += (_, _) => { if (life == null) { life = new(); Reload(); } };
-        Unloaded += (_, _) => { poll.Stop(); life?.Cancel(); life?.Dispose(); life = get = null; };
+        Unloaded += (_, _) => { poll.Stop(); ClearReferences(); life?.Cancel(); life?.Dispose(); life = get = null; };
     }
 
     private void ArrangePanels(bool horizontal)
@@ -110,7 +112,7 @@ internal sealed partial class DetailPage : UserControl
             progress.Visibility = Visibility.Collapsed;
             if (ex is ApiError { Status: 401 or 403 or 404 })
             {
-                current = null; actionKey = mediaKey = ""; lastEvent = -1;
+                current = null; actionKey = mediaKey = selectedId = ""; lastEvent = -1; ClearReferences();
                 actions.Children.Clear(); notices.Children.Clear(); assetInfo.Children.Clear(); data.Children.Clear(); timeline.Children.Clear();
                 history.Visibility = Visibility.Collapsed; subtitle.Text = "";
             }
@@ -131,7 +133,9 @@ internal sealed partial class DetailPage : UserControl
     private void Render(JsonObject task, JsonArray events)
     {
         bool running = task.Str("status") == "running";
-        bool rebuild = current == null || current.Str("status") != task.Str("status") || current.Str("updatedAt") != task.Str("updatedAt");
+        // A sync repair deliberately preserves the original task timestamps.
+        bool rebuild = current == null || current.Str("status") != task.Str("status") || current.Str("updatedAt") != task.Str("updatedAt")
+            || current.Str("error") != task.Str("error");
         current = task;
         status.Text = ViewerMedia.Status(task);
         if (status.Text.Length > 24) status.Text = status.Text[..24] + "…";
@@ -141,8 +145,10 @@ internal sealed partial class DetailPage : UserControl
         progress.IsIndeterminate = running && task.Num("progressPercent") <= 0;
         progress.Value = Math.Clamp(task.Num("progressPercent"), 0, 100);
         var files = ViewerMedia.Assets(task);
-        var key = string.Join('|', files.Select(f => f.Id + ":" + f.Route));
-        if (files.Count == 0)
+        var outputs = files.Where(f => f.Output).ToList();
+        var key = string.Join('|', files.Select(f => f.Id + ":" + f.Route + ":" + f.Preview + ":" + f.Output));
+        rebuild |= key != mediaKey;
+        if (outputs.Count == 0)
         {
             var message = running ? "生成完成后，作品会自动出现在这里。" : "本条记录没有可预览的媒体。";
             var blank = Ui.Stack(new FontIcon { Glyph = running ? "\uE823" : "\uEB9F", FontSize = 38, Foreground = ViewerUi.Tint(200) },
@@ -151,17 +157,24 @@ internal sealed partial class DetailPage : UserControl
             blank.HorizontalAlignment = HorizontalAlignment.Center;
             preview.Child = blank;
             assetInfo.Children.Clear();
-            mediaKey = "";
+            selectedId = "";
+            mediaKey = key;
         }
         else if (key != mediaKey)
         {
             mediaKey = key;
-            if (files.All(a => a.Id != selectedId)) selectedId = files[0].Id;
-            preview.Child = new Viewer(app, task, selectedId, false, file => { selectedId = file.Id; ShowAssetInfo(file); });
+            if (outputs.All(a => a.Id != selectedId)) selectedId = outputs[0].Id;
+            preview.Child = new Viewer(app, task, selectedId, false, file => {
+                if (current == null) return;
+                selectedId = file.Id;
+                ShowAssetInfo(file);
+                ShowParameters(current);
+                if (referencesHidden != ViewerPrivacy.For(app).IsHidden(id)) ShowReferences(current);
+            });
         }
         else if (rebuild && files.FirstOrDefault(a => a.Id == selectedId) is { } file) ShowAssetInfo(file);
-        string flags = string.Join("|", task.Str("status"), task.Flag("isFavorite"), task.Flag("isArchived"), files.Count(a => a.Output));
-        if (actionKey != flags) { actionKey = flags; BuildActions(task, files.Count(a => a.Output)); }
+        string flags = string.Join("|", task.Str("status"), task.Flag("isFavorite"), task.Flag("isArchived"), outputs.Count);
+        if (actionKey != flags) { actionKey = flags; BuildActions(task, outputs.Count); }
         if (rebuild) { ShowNotices(task); ShowData(task); }
         ShowEvents(events);
     }
@@ -319,29 +332,11 @@ internal sealed partial class DetailPage : UserControl
         text.LineHeight = 23;
         var promptCard = Ui.Stack(title, text); promptCard.Spacing = 5;
         data.Children.Add(promptCard);
-        var fields = Ui.Stack(Ui.Text("生成参数", 12, true, true)); fields.Spacing = 8;
-        var p = task.Obj("params");
-        if (task.Str("taskType") != "video") {
-            Border Cell(string key, string title) {
-                var (requested,display,changed)=CardStyle.Parameter(task,key);
-                var value=CardStyle.Tag(requested==display?display:$"{requested} | {display}",mismatch:changed);
-                var label=Ui.Text(title,12,false,true);
-                return new Border {Child=ViewerUi.Columns((label,false),(value,true))};
-            }
-            fields.Children.Add(ViewerUi.Columns((Cell("quality","质量"),true),(Cell("size","尺寸"),true)));
-            fields.Children.Add(ViewerUi.Columns((Cell("output_format","输出格式"),true),(Cell("n","数量"),true)));
-            p=p.DeepClone().AsObject(); foreach (var key in new[]{"quality","size","output_format","n"}) p.Remove(key);
-        }
-        Parameters(fields, p);
+        ShowReferences(task);
+        data.Children.Add(referenceSection);
+        ShowParameters(task);
+        data.Children.Add(parameterSection);
         int count = task.Arr("outputImages").Count + task.Arr("outputVideos").Count;
-        if (count > 0) Field(fields, "实际产出", count + (task.Str("taskType") == "video" ? " 个视频" : " 张图片"));
-        Field(fields, "API 配置", task.Str("providerProfileName"));
-        if (app.IsAdmin)
-        {
-            Field(fields, "模型", task.Str("providerProfileModel"));
-            Field(fields, "接口模式", task.Str("providerProfileApiMode"));
-        }
-        data.Children.Add(fields);
         if (task.Str("status")=="error"||app.Prefs.Flag("alwaysShowRetryButton")) data.Children.Add(Ui.Button("重试（回填后确认）",()=>Reuse(0),false,"\uE72C"));
         if (count>1) data.Children.Add(Ui.Async("下载全部",app,()=>MutateAsync(ct=>ViewerMedia.ExportAsync(app,[task],ct,message=>{feedback.Text=message;feedback.Visibility=Visibility.Visible;})),false,"\uE896"));
         var detail = Ui.Stack(ViewerUi.Columns((Ui.Text("任务信息", 16, true), true), (Ui.Button("复制任务号", () => app.Copy(id)), false)));
@@ -350,6 +345,16 @@ internal sealed partial class DetailPage : UserControl
         Field(detail, "创建时间", ViewerMedia.Time(task["createdAt"]));
         Field(detail, "完成时间", ViewerMedia.Time(task["finishedAt"]));
         Field(detail, "来源", task.Str("ownerLabel"));
+        if (count > 0) Field(detail, "实际产出", count + (task.Str("taskType") == "video" ? " 个视频" : " 张图片"));
+        if (app.IsAdmin) Field(detail, "接口模式", task.Str("providerProfileApiMode"));
+        var extras = task.Obj("params").DeepClone().AsObject();
+        foreach (var key in new[] { "size", "quality", "output_format", "moderation", "n", "complexity", "frame_count", "frame_duration_ms", "output_compression" }) extras.Remove(key);
+        if (task.Str("taskType") == "video") {
+            foreach (var key in new[] { "aspect_ratio", "resolution", "duration" }) extras.Remove(key);
+            Field(detail, "API 配置", task.Str("providerProfileName"));
+            if (app.IsAdmin) Field(detail, "模型", task.Str("providerProfileModel"));
+        }
+        Parameters(detail, extras);
         if (task["ownerUsageCode"] is JsonObject owner)
         {
             var code = owner.Str("code");

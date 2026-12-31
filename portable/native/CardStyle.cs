@@ -89,6 +89,52 @@ internal static class CardStyle
         VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalContentAlignment = VerticalAlignment.Center,
         ZoomMode = ZoomMode.Disabled, IsTabStop = false };
 
+    // The presenter has no ScrollBar template, including on pointer hover or
+    // with always-visible system bars. Only the separate row can draw a thumb.
+    public static Grid TagStrip(Microsoft.UI.Xaml.Controls.Primitives.ScrollPresenter rail)
+    {
+        var track = new Grid { Height = 6, Background = Paint(0, 0) };
+        var thumb = new Border { Height = 4, CornerRadius = new(2), HorizontalAlignment = HorizontalAlignment.Left };
+        track.Children.Add(thumb);
+        Theme(thumb, dark => thumb.Background = Paint(dark ? 0x71717a : 0x9ca3af, 140));
+        void Sync()
+        {
+            double w = track.ActualWidth;
+            bool overflow = w > 0 && rail.ScrollableWidth > 0;
+            track.IsHitTestVisible = overflow;
+            thumb.Visibility = overflow ? Visibility.Visible : Visibility.Collapsed;
+            if (!overflow) return;
+            thumb.Width = Math.Min(w, Math.Max(18, w * rail.ViewportWidth / rail.ExtentWidth));
+            thumb.Margin = new((w - thumb.Width) * rail.HorizontalOffset / rail.ScrollableWidth, 0, 0, 0);
+        }
+        track.SizeChanged += (_, _) => Sync();
+        rail.ExtentChanged += (_, _) => Sync();
+        rail.ViewChanged += (_, _) => Sync();
+        rail.Loaded += (_, _) => Sync();
+        double grab = 0;
+        void Seek(double x)
+        {
+            double span = track.ActualWidth - thumb.Width;
+            if (span > 0) rail.ScrollTo(Math.Clamp((x - grab) / span, 0, 1) * rail.ScrollableWidth, 0,
+                new ScrollingScrollOptions(ScrollingAnimationMode.Disabled));
+        }
+        track.PointerPressed += (_, e) => {
+            var p = e.GetCurrentPoint(track);
+            if (!p.Properties.IsLeftButtonPressed || !track.CapturePointer(e.Pointer)) return;
+            grab = p.Position.X - thumb.Margin.Left;
+            if (grab < 0 || grab > thumb.Width) grab = thumb.Width / 2;
+            Seek(p.Position.X); e.Handled = true;
+        };
+        track.PointerMoved += (_, e) => {
+            if (track.PointerCaptures?.Any(p => p.PointerId == e.Pointer.PointerId) == true) Seek(e.GetCurrentPoint(track).Position.X);
+        };
+        track.PointerReleased += (_, e) => track.ReleasePointerCapture(e.Pointer);
+        var strip = ViewerUi.Rows((rail, false), (track, false));
+        strip.RowSpacing = 3;
+        strip.Tag = "card-parameters";
+        return strip;
+    }
+
     public static Border Tag(string text, string? tip = null, int color = 0, bool mismatch = false)
     {
         var label = ViewerUi.Line(text, 12);
@@ -117,14 +163,15 @@ internal static class CardStyle
         foreach (char c in task.Str("providerProfileId", task.Str("providerProfileName"))) hash = unchecked(hash * 33 + c);
         return colors[hash % colors.Length].Color;
     }
-    public static (string Requested, string Display, bool Changed) Parameter(JsonObject task, string key)
+    public static (string Requested, string Display, bool Changed) Parameter(JsonObject task, string key, JsonObject? actualForImage = null)
     {
         var p = task.Obj("params");
         bool google = task.Str("providerProfileApiMode") == "gemini";
         string requested = google && key == "output_format" ? "auto" : google && key == "size" && p.Str("size_tier") != ""
             ? p.Str("size_tier") : p.Str(key, key == "n" ? "1" : "auto");
         int count = task.Arr("outputImages").Count;
-        string actual = key == "n" && count > 0 ? count.ToString() : task.Obj("actualParams").Str(key, requested);
+        var values = key == "n" || actualForImage == null ? task.Obj("actualParams") : actualForImage;
+        string actual = key == "n" && count > 0 ? count.ToString() : values.Str(key, requested);
         return (requested, actual, requested != "auto" && actual != requested);
     }
 }

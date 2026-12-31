@@ -23,19 +23,19 @@ internal sealed partial class Gallery
         else app.ShowDetail(id);
     }
 
-    private void WireTouch(Button hit, string id)
+    private void WireTouch(Button hit, CardTarget target)
     {
         hit.IsHoldingEnabled = true;
         hit.Holding += (_, e) => {
             if (e.HoldingState != Microsoft.UI.Input.HoldingState.Started || e.GetPosition(hit).X < 160) return;
             ignoreClickUntil = Environment.TickCount64 + 650;
-            ToggleSelection(id); e.Handled = true;
+            ToggleSelection(target.Id); e.Handled = true;
         };
         hit.ManipulationMode = ManipulationModes.System | ManipulationModes.TranslateX;
         hit.ManipulationCompleted += (_, e) => {
             if (e.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse || Math.Abs(e.Cumulative.Translation.X) <= 40) return;
             ignoreClickUntil = Environment.TickCount64 + 350;
-            ToggleSelection(id); e.Handled = true;
+            ToggleSelection(target.Id); e.Handled = true;
         };
     }
 
@@ -47,16 +47,21 @@ internal sealed partial class Gallery
         wall.AddHandler(PointerPressedEvent, new PointerEventHandler((_, e) => {
             if (busy || e.Pointer.PointerDeviceType != Microsoft.UI.Input.PointerDeviceType.Mouse || !e.GetCurrentPoint(wall).Properties.IsLeftButtonPressed) return;
             var node = e.OriginalSource as DependencyObject;
-            while (node != null && node != wall && node is not Button) node = VisualTreeHelper.GetParent(node);
+            while (node != null && node != wall && node is not Button)
+            {
+                if (node is Grid { Tag: "card-parameters" }) return;
+                node = VisualTreeHelper.GetParent(node);
+            }
             if (node != wall && node is not Button { Tag: "task-hit" }) return;
             blank = node == wall;
             if (blank && !wall.CapturePointer(e.Pointer)) return;
-            startPoint = e.GetCurrentPoint(marquee).Position;
+            startPoint = e.GetCurrentPoint(wall).Position;
             pointerId = e.Pointer.PointerId;
             dragged = false; initial.Clear(); initial.UnionWith(selected);
         }), true);
         wall.AddHandler(PointerMovedEvent, new PointerEventHandler((_, e) => {
-            if (startPoint is not Point start || pointerId != e.Pointer.PointerId) return;
+            if (startPoint is not Point origin || pointerId != e.Pointer.PointerId) return;
+            var start = wall.TransformToVisual(marquee).TransformPoint(origin);
             var point = e.GetCurrentPoint(marquee);
             if (!point.Properties.IsLeftButtonPressed) { EndDrag(); return; }
             var end = point.Position;
@@ -80,11 +85,15 @@ internal sealed partial class Gallery
     private void SelectArea(Rect rect)
     {
         var selection = new HashSet<string>(initial);
-        foreach (var tile in tiles)
+        if (columns == 0) return;
+        var origin = wall.TransformToVisual(marquee).TransformPoint(default);
+        double width = (wall.ActualWidth + wall.ColumnSpacing) / columns;
+        for (int i = 0; i < pageItems.Length; i++)
         {
-            Point p = tile.Shell.TransformToVisual(marquee).TransformPoint(default);
-            if (p.X > rect.Right || p.Y > rect.Bottom || p.X + tile.Shell.ActualWidth < rect.Left || p.Y + tile.Shell.ActualHeight < rect.Top) continue;
-            if (!selection.Remove(tile.Id)) selection.Add(tile.Id);
+            double x = origin.X + i % columns * width, y = origin.Y + i / columns * (CardHeight + wall.RowSpacing);
+            if (x > rect.Right || y > rect.Bottom || x + width - wall.ColumnSpacing < rect.Left || y + CardHeight < rect.Top) continue;
+            var id = pageItems[i].Str("id");
+            if (!selection.Remove(id)) selection.Add(id);
         }
         if (selected.SetEquals(selection)) return;
         selected.Clear(); selected.UnionWith(selection); anchor = -1; UpdateSelection();

@@ -29,6 +29,8 @@ internal sealed partial class Gallery : UserControl
     private readonly ScrollViewer tagStrip;
     private readonly Grid filters;
     private readonly Border batchBar;
+    private readonly StackPanel listBody, floating;
+    private readonly Border progressNotice;
     private readonly Button cleanup, clearTags;
     private readonly TextBlock totalText = Ui.Text("", 13, false, true);
     private readonly TextBlock privacyText = Ui.Text("隐私提醒：管理员授权后，其他实例可随时手动同步你的作品、提示词和参考图，不受定时时段限制。建议及时下载，确认保存成功后再删除任务。", 13);
@@ -43,6 +45,10 @@ internal sealed partial class Gallery : UserControl
     private readonly TextBlock bottomPage = Ui.Text("", 13, false, true);
     private readonly List<string> tags = new();
     private readonly HashSet<string> selected = new();
+    // Selection and polling use the whole page. Only the viewport and its
+    // immediate neighbours need actual WinUI controls and decoded previews.
+    private JsonObject[] pageItems = [];
+    private int windowStart = -1, windowEnd = -1;
     private readonly List<Tile> tiles = new();
     private CancellationTokenSource? life, fetch;
     private bool changing, busy, initialized, hasError;
@@ -51,7 +57,7 @@ internal sealed partial class Gallery : UserControl
     private string lastRoute = "";
     private int PageSize => sizes.SelectedIndex switch { 0 => 24, 2 => 72, _ => 50 };
     private bool IncludeCodes => app.IsAdmin && codes.IsChecked == true;
-    private JsonObject[] Selected => tiles.Where(t => selected.Contains(t.Id)).Select(t => t.Data).ToArray();
+    private JsonObject[] Selected => pageItems.Where(t => selected.Contains(t.Str("id"))).ToArray();
 
     public Gallery(Studio app)
     {
@@ -140,13 +146,14 @@ internal sealed partial class Gallery : UserControl
         empty.HorizontalAlignment = HorizontalAlignment.Center;
         empty.Margin = new Thickness(12, 72, 12, 32);
         empty.Visibility = Visibility.Collapsed;
-        state.Visibility = Visibility.Collapsed;
-        state.HorizontalAlignment = HorizontalAlignment.Center;
-        var body = Ui.Stack(top, pager, loading, empty, wall, bottomPager);
-        body.Margin = new Thickness(16, 24, 16, 20);
-        body.MaxWidth = 1248;
-        body.Spacing = 16;
-        scroll.Content = Ui.ScrollBody(body);
+        progressNotice = Panel(state, 12, 8);
+        progressNotice.Visibility = Visibility.Collapsed;
+        progressNotice.HorizontalAlignment = HorizontalAlignment.Center;
+        state.MaxLines = 2; state.TextTrimming = TextTrimming.CharacterEllipsis;
+        listBody = Ui.Stack(top, pager, loading, empty, wall, bottomPager);
+        listBody.MaxWidth = 1248;
+        listBody.Spacing = 16;
+        scroll.Content = Ui.ScrollBody(listBody);
         scroll.ViewChanged += (_, _) => LoadVisible();
         wall.SizeChanged += (_, _) => LoadVisible();
         SizeChanged += (_, e) => { LayoutWall(e.NewSize.Width); LoadVisible(); };
@@ -159,7 +166,13 @@ internal sealed partial class Gallery : UserControl
             BorderThickness = new(1), BorderBrush = Paint(0xffffff, 28), HorizontalAlignment = HorizontalAlignment.Center,
             Padding = new(6, 4, 6, 4), Margin = new(8, 4, 8, 0), RequestedTheme = ElementTheme.Dark };
         batchBar.Visibility = Visibility.Collapsed;
-        Content = new Grid { Children = { ViewerUi.Rows((scroll, true), (state, false), (batchBar, false)), marquee } };
+        floating = Ui.Stack(progressNotice, batchBar);
+        floating.VerticalAlignment = VerticalAlignment.Bottom;
+        floating.HorizontalAlignment = HorizontalAlignment.Center;
+        floating.Spacing = 4;
+        floating.SizeChanged += (_, _) => SetDockClearance(floating.Margin.Bottom);
+        SetDockClearance(0);
+        Content = new Grid { Children = { scroll, marquee, floating } };
         WireSelection();
         poll.Tick += (_, _) => { poll.Stop(); if (!busy && fetch == null) Request(true); };
         Loaded += (_, _) => Activate();
@@ -170,6 +183,13 @@ internal sealed partial class Gallery : UserControl
             else if (e.Key == VirtualKey.A && Pressed(VirtualKey.Control) && e.OriginalSource is not TextBox &&
                 query.FocusState == FocusState.Unfocused && jump.FocusState == FocusState.Unfocused) { SelectAll(); e.Handled = true; }
         };
+    }
+
+    // Padding belongs to the end of the scrollable content, never to the viewport.
+    internal void SetDockClearance(double height)
+    {
+        if (floating.Margin.Bottom != height) floating.Margin = new(8, 0, 8, height);
+        listBody.Margin = new(16, 24, 16, Math.Ceiling(height + floating.ActualHeight + 10));
     }
 
     private static bool Pressed(VirtualKey key) => (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(key) & CoreVirtualKeyStates.Down) != 0;
@@ -223,8 +243,7 @@ internal sealed partial class Gallery : UserControl
             status.SelectedIndex = kind.SelectedIndex = mode.SelectedIndex = 0;
             tags.Clear(); query.Text = ""; page = 1;
             privacy.Reset(privacy.Hidden);
-            ClearSelection();
-            wall.Children.Clear(); tiles.Clear(); lastRoute = "";
+            ClearPage();
         }
         if (!initialized) sizes.SelectedIndex = ActualWidth switch { > 0 and < 640 => 0, >= 1536 => 2, _ => 1 };
         initialized = true;
@@ -241,9 +260,24 @@ internal sealed partial class Gallery : UserControl
     private void Deactivate()
     {
         poll.Stop(); clock.Stop(); EndDrag();
+        CancelPreviews();
         life?.Cancel(); life?.Dispose(); life = null;
         fetch = null;
-        foreach (var tile in tiles) tile.Fetching = false;
+    }
+
+    private void CancelPreviews()
+    {
+        windowStart = -1;
+        foreach (var tile in tiles) tile.CancelPreview();
+    }
+
+    private void ClearPage()
+    {
+        CancelPreviews();
+        pageItems = []; lastRoute = "";
+        wall.Children.Clear(); tiles.Clear(); wall.RowDefinitions.Clear();
+        wall.Visibility = Visibility.Collapsed;
+        clock.Stop(); EndDrag(); ClearSelection();
     }
 
     public void RefreshInPlace() => Request(true);
@@ -322,6 +356,11 @@ internal sealed partial class Gallery : UserControl
         if (life == null || busy) return;
         poll.Stop();
         fetch?.Cancel();
+        if (Route() != lastRoute)
+        {
+            wall.Visibility = bottomPager.Visibility = empty.Visibility = Visibility.Collapsed;
+            EndDrag(); CancelPreviews();
+        }
         var current = CancellationTokenSource.CreateLinkedTokenSource(life.Token);
         fetch = current;
         _ = app.Observe(() => FetchAsync(current, silent));
@@ -332,11 +371,7 @@ internal sealed partial class Gallery : UserControl
         var ct = current.Token;
         try
         {
-            if (!silent)
-            {
-                loading.Visibility = Visibility.Visible;
-                if (Route() != lastRoute) { wall.Visibility = bottomPager.Visibility = empty.Visibility = Visibility.Collapsed; }
-            }
+            if (!silent) loading.Visibility = Visibility.Visible;
             while (true)
             {
                 string route = Route();
@@ -366,7 +401,7 @@ internal sealed partial class Gallery : UserControl
             if (current != fetch || ct.IsCancellationRequested) return;
             hasError = true;
             Report("刷新失败：" + ex.Message + "  ·  可点击右上角刷新重试");
-            if (ex is ApiError { Status: 401 or 403 }) { ClearSelection(); tiles.Clear(); wall.Children.Clear(); }
+            if (ex is ApiError { Status: 401 or 403 }) ClearPage();
         }
         finally
         {
@@ -376,7 +411,7 @@ internal sealed partial class Gallery : UserControl
                 loading.Visibility = Visibility.Collapsed;
                 if (life != null && !busy)
                 {
-                    poll.Interval = TimeSpan.FromSeconds(hasError ? 15 : tiles.Any(t => t.Data.Str("status") == "running") ? 2 : 18);
+                    poll.Interval = TimeSpan.FromSeconds(hasError ? 15 : pageItems.Any(t => t.Str("status") == "running") ? 2 : 18);
                     poll.Start();
                 }
             }
@@ -387,91 +422,128 @@ internal sealed partial class Gallery : UserControl
     private void Report(string message)
     {
         state.Text = message;
-        state.Visibility = message.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ToolTipService.SetToolTip(state, message);
+        progressNotice.Visibility = message.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void Repaint() => Apply(tiles.Select(t => t.Data).ToArray());
+    private void Repaint()
+    {
+        if (wall.Visibility == Visibility.Visible) Apply(pageItems);
+    }
 
     private void Apply(JsonObject[] records)
     {
-        var old = tiles.ToDictionary(t => t.Id);
-        var nextTiles = new List<Tile>();
-        foreach (var task in records)
+        pageItems = records;
+        windowStart = -1;
+        selected.IntersectWith(records.Select(t => t.Str("id")));
+        if (life != null && records.Any(t => t.Str("status") == "running")) clock.Start(); else clock.Stop();
+        LayoutWall(ActualWidth);
+        bool replacing = wall.Visibility == Visibility.Collapsed && tiles.Count > 0;
+        wall.Visibility = records.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (records.Length == 0)
         {
-            string id = task.Str("id");
-            if (old.TryGetValue(id, out var tile) && tile.Blurred == privacy.IsHidden(id) &&
-                tile.Alias == app.Prefs.Flag("showUsageCodeAliasOnTaskCard") && JsonNode.DeepEquals(tile.Data, task)) nextTiles.Add(tile);
-            else nextTiles.Add(BuildTile(task, tile));
-        }
-        if (!tiles.SequenceEqual(nextTiles))
-        {
-            foreach (var tile in tiles.Except(nextTiles)) wall.Children.Remove(tile.Shell);
-            foreach (var tile in nextTiles.Except(tiles)) wall.Children.Add(tile.Shell);
-            tiles.Clear(); tiles.AddRange(nextTiles);
-            selected.IntersectWith(tiles.Select(t => t.Id));
-            UpdateSelection();
-            LayoutWall(ActualWidth, true);
-        }
-        if (life != null && tiles.Any(t => t.Data.Str("status") == "running")) clock.Start(); else clock.Stop();
-        wall.Visibility = tiles.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        if (tiles.Count == 0)
-        {
+            CancelPreviews(); wall.Children.Clear(); tiles.Clear();
             bool filtered = tags.Count > 0 || kind.SelectedIndex > 0 || status.SelectedIndex > 0 || favorite.IsChecked == true || archived.IsChecked == true;
             emptyTitle.Text = filtered ? L("没有找到匹配的记录", "No matching records") : L("输入提示词开始生成图片", "Enter a prompt to generate images");
             empty.Children[0].Visibility = filtered ? Visibility.Collapsed : Visibility.Visible;
             empty.Visibility = Visibility.Visible;
         }
-        else { empty.Visibility = Visibility.Collapsed; LoadVisible(); }
+        else { empty.Visibility = Visibility.Collapsed; LoadVisible(replacing); }
+        UpdateSelection();
     }
 
-    private void LayoutWall(double width, bool force = false)
+    private void LayoutWall(double width)
     {
         int count = width >= 1024 ? 3 : width >= 640 ? 2 : 1;
-        if (!force && columns == count) return;
+        int rows = (pageItems.Length + count - 1) / count;
+        if (columns == count && wall.RowDefinitions.Count == rows) return;
+        windowStart = -1;
         columns = count;
-        wall.ColumnDefinitions.Clear(); wall.RowDefinitions.Clear();
-        for (int i = 0; i < columns; i++) wall.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        for (int i = 0; i < tiles.Count; i++)
-        {
-            if (i % columns == 0) wall.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            Grid.SetRow(tiles[i].Shell, i / columns);
-            Grid.SetColumn(tiles[i].Shell, i % columns);
-        }
+        while (wall.ColumnDefinitions.Count > columns) wall.ColumnDefinitions.RemoveAt(columns);
+        while (wall.ColumnDefinitions.Count < columns) wall.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        // Empty rows still contribute exactly the same extent for scrolling,
+        // marquee selection and the lower pager as fully materialized cards.
+        while (wall.RowDefinitions.Count > rows) wall.RowDefinitions.RemoveAt(rows);
+        while (wall.RowDefinitions.Count < rows) wall.RowDefinitions.Add(new RowDefinition { Height = new GridLength(CardHeight) });
     }
 
-    private void LoadVisible()
+    private void LoadVisible(bool replacing = false)
     {
-        if (life == null || columns < 1 || tiles.Count == 0) return;
-        double top = scroll.VerticalOffset - wall.ActualOffset.Y;
+        if (life == null || columns < 1 || pageItems.Length == 0 || wall.Visibility != Visibility.Visible) return;
+        double top = scroll.VerticalOffset - wall.ActualOffset.Y - listBody.Margin.Top;
         double step = CardHeight + wall.RowSpacing;
-        int start = Math.Max(0, (int)(top / step) - 2) * columns;
-        int end = Math.Min(tiles.Count, ((int)((top + scroll.ViewportHeight) / step) + 4) * columns);
+        int rows = wall.RowDefinitions.Count;
+        int start = Math.Clamp((int)Math.Floor(top / step) - 1, 0, rows - 1) * columns;
+        int end = Math.Min(pageItems.Length, Math.Max(1, (int)Math.Ceiling((top + scroll.ViewportHeight) / step) + 1) * columns);
+        if (pageItems.Length <= 12) { start = 0; end = pageItems.Length; }
+        if (windowStart == start && windowEnd == end) return;
+        windowStart = start; windowEnd = end;
+        var unused = tiles.ToDictionary(t => t.Id);
+        var nextTiles = new List<Tile>(end - start);
+        var reserved = replacing ? pageItems[start..end].Select(t => t.Str("id")).ToHashSet() : null;
+        bool showAlias = app.Prefs.Flag("showUsageCodeAliasOnTaskCard");
         for (int i = start; i < end; i++)
         {
-            var tile = tiles[i];
-            if (tile.Fetching || tile.Url.Length == 0 || tile.Thumbnail.Source != null) continue;
-            tile.Fetching = true;
-            _ = LoadThumbnailAsync(tile, life.Token);
+            var task = pageItems[i];
+            string id = task.Str("id");
+            if (unused.TryGetValue(id, out var tile) && tile.Blurred == privacy.IsHidden(id) && tile.Alias == showAlias &&
+                (ReferenceEquals(tile.Data, task) || JsonNode.DeepEquals(tile.Data, task))) unused.Remove(id);
+            else if (reserved != null && tile == null && i - start < tiles.Count && tiles[i - start] is var slot &&
+                !reserved.Contains(slot.Id) && Reuse(slot, task)) tile = slot;
+            else
+            {
+                tile = BuildTile(task, tile);
+                PaintSelection(tile);
+                wall.Children.Add(tile.Shell);
+            }
+            Grid.SetRow(tile.Shell, i / columns);
+            Grid.SetColumn(tile.Shell, i % columns);
+            nextTiles.Add(tile);
+        }
+        bool Reuse(Tile slot, JsonObject next)
+        {
+            string previousId = slot.Id;
+            if (!Rebind(slot, next, showAlias)) return false;
+            unused.Remove(previousId);
+            return true;
+        }
+        foreach (var retired in unused.Values)
+        {
+            retired.CancelPreview(); wall.Children.Remove(retired.Shell);
+        }
+        tiles.Clear(); tiles.AddRange(nextTiles);
+        foreach (var tile in tiles)
+        {
+            if (tile.PreviewLoad != null || tile.Url.Length == 0 || tile.Thumbnail.Source != null) continue;
+            tile.PreviewLoad = CancellationTokenSource.CreateLinkedTokenSource(life.Token);
+            _ = LoadThumbnailAsync(tile, tile.PreviewLoad);
         }
     }
 
-    private async Task LoadThumbnailAsync(Tile tile, CancellationToken ct)
+    private async Task LoadThumbnailAsync(Tile tile, CancellationTokenSource load)
     {
+        var ct = load.Token;
         try
         {
             // Never bind a clear bitmap to a concealed cover, even for one frame.
             var bitmap = await ViewerMedia.PictureAsync(app, tile.Url, tile.Blurred ? 10 : 330, ct);
-            if (!ct.IsCancellationRequested && tile.Blurred == privacy.IsHidden(tile.Id) && tiles.Contains(tile))
+            if (!ct.IsCancellationRequested && tile.PreviewLoad == load && tile.Blurred == privacy.IsHidden(tile.Id) && tiles.Contains(tile))
                 tile.Thumbnail.Source = bitmap;
         }
         catch (Exception) { /* Keep the view-original affordance if a preview is absent. */ }
+        finally
+        {
+            if (tile.PreviewLoad == load) tile.PreviewLoad = null;
+            load.Dispose();
+        }
     }
 
     private void ToggleSelection(string id)
     {
-        int pos = tiles.FindIndex(t => t.Id == id);
-        if (Pressed(VirtualKey.Shift) && anchor >= 0 && anchor < tiles.Count && pos >= 0)
-            for (int i = Math.Min(anchor, pos); i <= Math.Max(anchor, pos); i++) selected.Add(tiles[i].Id);
+        int pos = Array.FindIndex(pageItems, t => t.Str("id") == id);
+        if (pos < 0) return;
+        if (Pressed(VirtualKey.Shift) && anchor >= 0 && anchor < pageItems.Length)
+            for (int i = Math.Min(anchor, pos); i <= Math.Max(anchor, pos); i++) selected.Add(pageItems[i].Str("id"));
         else if (!selected.Remove(id)) selected.Add(id);
         anchor = pos;
         UpdateSelection();
@@ -480,22 +552,24 @@ internal sealed partial class Gallery : UserControl
     private void SelectAll()
     {
         if (busy || wall.Visibility != Visibility.Visible || Route() != lastRoute) return;
-        if (selected.Count == tiles.Count) { ClearSelection(); return; }
-        selected.UnionWith(tiles.Select(t => t.Id));
+        if (selected.Count == pageItems.Length) { ClearSelection(); return; }
+        selected.UnionWith(pageItems.Select(t => t.Str("id")));
         UpdateSelection();
     }
 
     private void ClearSelection() { selected.Clear(); anchor = -1; UpdateSelection(); }
 
+    private void PaintSelection(Tile tile)
+    {
+        var chosen = selected.Contains(tile.Id);
+        tile.Box.Visibility = chosen ? Visibility.Visible : Visibility.Collapsed;
+        tile.Ring.BorderBrush = CardStyle.Paint(0x3b82f6, (byte)(chosen ? 240 : 0));
+        tile.Title.Margin = new(0, 0, (tile.Privacy == null ? 0 : 30) + (chosen ? 24 : 0), 0);
+    }
+
     private void UpdateSelection()
     {
-        foreach (var tile in tiles)
-        {
-            var chosen = selected.Contains(tile.Id);
-            tile.Box.Visibility = chosen ? Visibility.Visible : Visibility.Collapsed;
-            tile.Ring.BorderBrush = CardStyle.Paint(0x3b82f6, (byte)(chosen ? 240 : 0));
-            tile.Title.Margin = new(0, 0, (tile.Privacy == null ? 0 : 30) + (chosen ? 24 : 0), 0);
-        }
+        foreach (var tile in tiles) PaintSelection(tile);
         selection.Children.Clear();
         batchBar.Visibility = selected.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         if (selected.Count == 0) return;
@@ -504,7 +578,7 @@ internal sealed partial class Gallery : UserControl
         Add("取消选择", Icon(Mark.Close, 20, 0xd4d4d8), ClearSelection);
         var number = Ui.Text(current.Length.ToString(), 14, true); number.MinWidth = 30; number.TextAlignment = TextAlignment.Center;
         number.Foreground = Paint(0xffffff); selection.Children.Add(number);
-        Add(selected.Count == tiles.Count ? "取消选择" : "全选本页", new FontIcon { Glyph = "\uE762", FontSize = 18, Foreground = Paint(0x60a5fa) }, SelectAll);
+        Add(selected.Count == pageItems.Length ? "取消选择" : "全选本页", new FontIcon { Glyph = "\uE762", FontSize = 18, Foreground = Paint(0x60a5fa) }, SelectAll);
         bool star = current.All(t => t.Flag("isFavorite")), stored = current.All(t => t.Flag("isArchived"));
         Add(star ? "取消收藏" : "收藏", Icon(Mark.Star, 20, 0xfacc15, star), () => ChangeMany(current, "isFavorite"));
         Add(stored ? "取消归档" : "归档", Icon(Mark.Archive, 20, 0xcbd5e1, stored), () => ChangeMany(current, "isArchived"));

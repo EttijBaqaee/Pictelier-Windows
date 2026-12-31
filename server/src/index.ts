@@ -4,6 +4,7 @@ import Fastify from 'fastify'
 import cors from '@fastify/cors'
 import multipart from '@fastify/multipart'
 import fastifyStatic from '@fastify/static'
+import sharp from 'sharp'
 import { appConfig } from './config.js'
 import type { AppDatabase } from './lib/db.js'
 import { initializeStartupDatabase } from './startupDatabase.js'
@@ -210,6 +211,20 @@ app.addHook('preHandler', async (request, reply) => {
   if (!canAccessTask(auth, image)) {
     reply.code(403)
     return reply.send({ message: '无权访问该图片' })
+  }
+
+  // Some Windows installations have no WIC WebP decoder. Only transform a
+  // stored thumbnail, never the requested original or ordinary web requests.
+  if (portable && auth.role === 'admin' && request.method === 'GET' && url.searchParams.get('desktopThumb') === 'png'
+    && image.kind === 'thumb' && image.mimeType === 'image/webp' && /^thumbs\/[\w-]+\/[\w.-]+\.webp$/i.test(relativePath)) {
+    try {
+      const file = await fs.promises.realpath(path.join(appConfig.mediaDir, image.filePath))
+      const root = await fs.promises.realpath(appConfig.mediaDir)
+      if (path.relative(root, file).split(path.sep).join('/') !== relativePath) return reply.code(404).send({ message: '缩略图不存在' })
+      const png = await sharp(file, { limitInputPixels: 2048 * 2048 }).resize({ width: 330, withoutEnlargement: true })
+        .png({ compressionLevel: 1 }).toBuffer()
+      return reply.type('image/png').send(png)
+    } catch { return reply.code(422).send({ message: '缩略图无法解码' }) }
   }
 })
 

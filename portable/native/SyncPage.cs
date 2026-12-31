@@ -148,7 +148,7 @@ internal sealed partial class SyncPage : UserControl
             long at = Environment.TickCount64;
             Poll(grantFeed, SyncApi + "grants", Pending ? 1500 : 15000, data => SetGrants(data.AsObject(), at));
         }
-        if (!markingRead) Poll(mailFeed, SyncApi + "inbox", 15000, data => SetInbox(data.AsArray()));
+        if (!inboxWriting) Poll(mailFeed, SyncApi + "inbox", 15000, data => SetInbox(data.AsArray()));
     }
 
     private void Poll(Feed feed, string route, int delay, Action<JsonNode> apply)
@@ -200,7 +200,7 @@ internal sealed partial class SyncPage : UserControl
         var canManage = (!Active || Sending) && !sourceWriting;
         uploadForm.IsEnabled = grantList.IsEnabled = pendingCard.IsEnabled = sourcePause.IsEnabled = livePause.IsEnabled = canManage;
         reservations.IsEnabled = !cancelling && (!slotWriting || starting);
-        inboxHost.IsEnabled = !markingRead && !Active;
+        inboxHost.IsEnabled = !inboxWriting && !Active;
         stopActions.IsEnabled = !stopping;
     }
 

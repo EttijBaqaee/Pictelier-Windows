@@ -1,10 +1,10 @@
-# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> 绘坊 · Pictelier Windows · 0.3.66.30 R6
+# <img src="public/pwa-icon-192.png" alt="" width="32" height="32" align="absmiddle" /> 绘坊 · Pictelier Windows · 0.3.66.31 R1
 
 [![简体中文](https://img.shields.io/badge/简体中文-当前页面-blue)](README.md) [![English](https://img.shields.io/badge/English-Readme-lightgrey)](README.en.md)
 
 绘坊 Windows 版是一款可在自己电脑上运行的 AI 图像与视频创作工作台。解压后双击启动，在原生 WinUI 3 界面中创作、编辑和管理作品。任务记录、图片与视频保存在你指定的目录，也可以开启网页服务，让手机和其他设备访问同一座作品墙。
 
-**[下载 Windows x64 便携版](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.30-win.6/Pictelier-0.3.66.30-Windows-x64.zip)** · [最新发布](https://github.com/EttijBaqaee/Pictelier-Windows/releases/latest) · [使用说明](portable/使用说明.txt) · [Docker / 1Panel 版](https://github.com/EttijBaqaee/pictelier)
+**[下载 Windows x64 便携版](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.31-win.1/Pictelier-0.3.66.31-Windows-x64.zip)** · [最新发布](https://github.com/EttijBaqaee/Pictelier-Windows/releases/latest) · [使用说明](portable/使用说明.txt) · [Docker / 1Panel 版](https://github.com/EttijBaqaee/pictelier)
 
 > 下载带有 **Windows-x64** 的 ZIP。GitHub 自动生成的 **Source code** 是源码，不能直接启动。无需另装 Docker、Node.js 或 WebView2。程序不含模型、额度或服务商密钥；生成请求会发送到你配置的服务商，可能产生费用。
 
@@ -21,27 +21,30 @@
 支持多供应商接口、参考图、蒙版和标注、任务复用、收藏与归档、使用码分发、备份合并与跨实例同步。实际生成能力取决于接口和模型。需要在启动服务前调整端口或数据目录时，可先运行 `Settings.exe`。
 
 <a id="changes"></a>
-## 0.3.66.30 R6 更新说明
+## 0.3.66.31 R1 更新说明
 
-- **网页作品墙**：创作框恢复悬浮，毛玻璃更浓，左右两侧可继续浏览、滚动和选择作品。放入参考图或多选时，列表末尾按创作框实际高度留出空间，最后一行和翻页按钮可完整滚到框上方。
-- 原生 WinUI 3 横向作品卡支持一至三列自适应、框选、复用和追加参考图。创作区独立占位，设置分为四个页签。网页展开同步详情后，分页、搜索和创作卡不再相互遮挡。
-- 接收端独立显示发送端允许时段、本机生效计划和待保存修改。刷新时段不启动传输。时段按 UTC 固定，桌面跟随系统时区，网页跟随浏览器时区；兼容旧配对，不需要调整数据库。
-- 进度显示收发方向、对方短指纹和触发方式。遇到旧连接仍占用时会退避等待，按已校验的进度恢复。旧版已失败的同步需手动重新发起。
+- **WinUI 3 作品墙**：创作框悬浮，两侧可滚动和点选，页尾随创作框高度留白。参数滑块移到标签下方，不遮挡文字。
+- **大图和翻页**：优先创建可见卡片，复用相同状态的卡片，取消离页图片请求。大图先显示预览再加载原图；系统缺少 WebP 解码器时，缩略图可通过已认证的 PNG 接口显示。
+- **作品详情**：参考图排在提示词下方，轮播只切换生成结果，两列参数卡随当前图片更新。
+- **同步续传**：同一任务在提交前短暂断线时，接收端会有限重试。核验身份、授权和清单摘要后，已校验文件不重传，未完成文件从已收字节继续，完成后再校验整个文件。任务结束或重启后不保留断点。
+- **失败任务**：同步可识别的 HTTP、网络或供应商错误码，不传原始响应。来源、任务和归属一致时，再次同步可补齐旧记录中缺失的错误码，无需删除作品，不覆盖已有报错。来源端没有保存的错误码无法补回。
+- **管理员站内信**：支持逐封删除、全部标为已读、确认后删除全部已读，批量删除保留未读。传输中短暂断线后恢复，不再误报定时同步已停用。
+- **手机网页**：修复提示出现时向左偏移或被裁切的问题。
 
 作品详情、设置和管理工具现在以原生卡片浮在作品墙上。点 ×、遮罩或按 Esc 逐层关闭，保留原工作区、浏览位置和草稿。详情的媒体和操作栏不会随长提示词滚走，左右键切图，窄窗口改为上下排列。
 
-在**提供作品的来源实例**打开「跨实例同步 → 发码与授权 → 同步总上传限速」。新装和升级未设置时均为 **5 MiB/s**；支持 0.001–1024 MiB/s，填 0 才不限速。当前发送和重传共享总额度，普通下载不变。接收端可在提交前有限重连；重新验证授权和完整清单后，仅重取未校验的文件。任务结束或服务重启不保留临时进度。
+在**提供作品的来源实例**打开「跨实例同步 → 发码与授权 → 同步总上传限速」。新装和升级未设置时均为 **5 MiB/s**；支持 0.001–1024 MiB/s，填 0 才不限速。当前发送和重传共享总额度，普通下载不变。
 
-另一端是 Docker 时，即使已安装 `.30`，也要[重新拉取本次同版修订镜像并重建容器](https://github.com/EttijBaqaee/pictelier/releases/tag/v0.3.66.30)。先更新来源端，再更新接收端。
+先暂停接单、排空队列并停机备份配置、数据和 `APP_SECRET`。先升级来源端，再升级接收端。Docker 保留原挂载，固定并拉取 `ghcr.io/ettijbaqaee/pictelier:0.3.66.31`，或导入[离线镜像](https://github.com/EttijBaqaee/pictelier/releases/tag/v0.3.66.31)，再重建容器；只重启不会更新。[Windows 0.3.66.31 R1](https://github.com/EttijBaqaee/Pictelier-Windows/releases/tag/v0.3.66.31-win.1) 跨核心版本升级需手动确认。地址与来源主页一致时可沿用有效配对。文件内续传和失败码补全要求双方都支持 .31 的新功能。
 
-### 延续 R2 的同步与网络功能
+### 同步与网络功能
 
 - **后台同步**：可收起详情、切换页面或关闭浏览器。双方暂停接单和派发，保留手动暂停与草稿。使用码用户可登录、退出、搜索、浏览和下载自己的作品，不能提交或查看同步详情。停止须管理员确认。
 - **连接和诊断**：主页与通道独立超时、有限重试、连续三次心跳失败才判断失联。按实际待传字节和文件数显示进度，复用、跳过分开统计，提交前不到 100%。对照两端相同编号查看槽位、触发方式、失败阶段与入库结果。
 - **逐条授权**：来源端可修改时段或禁止自动同步，无需重配。禁用只撤销自动预约，不中断当前传输和手动请求；恢复允许不会自动开计划。
 - **双栈可选**：「便携设置 → 服务与访问」可选 `::`，同时监听 IPv4 和 IPv6，注意检查防火墙。默认仍为 IPv4。关闭网页时仍使用私有管道，不监听 TCP 端口。
 
-> **升级同步：被同步端和接收端都要升到 .30。** 旧槽位保存的地址就是被同步端实际主页时，可沿用有效配对；否则改填主页地址，用新码重新配对。用反代的还要替换[旧同步规则](#sync-nginx)。
+> **升级同步：被同步端和接收端都要升到 .31。** 旧槽位保存的地址就是被同步端实际主页时，可沿用有效配对；否则改填主页地址，用新码重新配对。用反代的还要替换[旧同步规则](#sync-nginx)。
 
 1. **被同步端**开启网页服务，在「便携设置 → 上传与同步」开启「允许作为同步源」。「访问路径」新增第七项「同步服务」`SYNCSERVER_BASE_PATH`，填 `/s/` 时通道为 `/s/syncserver`；留空等同于填 `/`，通道为 `/syncserver`。它不继承主页或接口前缀，不占用 `/api`。
 2. **接收端**在「接收作品」只填**被同步端主页地址**，保留主页前缀 `APP_BASE_PATH`，不要追加 `/api` 或 `/syncserver`。先点「检查连接」，无需配对码，只显示同步源是否启用。确认已启用后，再用被同步端「发码与授权」生成的 16 位一次性码配对。
@@ -101,10 +104,10 @@ HTTP 本身不加密。只在可信网络开放服务；对外访问请配置 HT
 <a id="verify"></a>
 ## 下载校验与系统要求
 
-在下载目录的 PowerShell 中运行以下命令，与 [SHA256SUMS.txt](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.30-win.6/SHA256SUMS.txt) 的同名条目核对：
+在下载目录的 PowerShell 中运行以下命令，与 [SHA256SUMS.txt](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.31-win.1/SHA256SUMS.txt) 的同名条目核对：
 
 ```powershell
-Get-FileHash .\Pictelier-0.3.66.30-Windows-x64.zip -Algorithm SHA256
+Get-FileHash .\Pictelier-0.3.66.31-Windows-x64.zip -Algorithm SHA256
 ```
 
 仅提供 x64 桌面版。参考环境为 Windows 11 24H2。Windows 10 和 Windows Server 桌面体验版的组件要求、视频解码限制见[使用说明](portable/使用说明.txt)。应用未进行商业代码签名；遇到安全提示请核对来源和摘要，不要关闭安全防护。
@@ -112,7 +115,7 @@ Get-FileHash .\Pictelier-0.3.66.30-Windows-x64.zip -Algorithm SHA256
 <a id="source"></a>
 ## 构建与许可
 
-- [0.3.66.30 R6 配套源码包](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.30-win.6/Pictelier-0.3.66.30-Windows-source.zip) · [Windows 发行记录](https://github.com/EttijBaqaee/Pictelier-Windows/releases)
-- 配套源码包从本 Windows 仓库的 `v0.3.66.30-win.6` 制作，包含网页、服务端、原生桌面、本地服务管理和更新器，不含 Docker 发布工作流。
+- [0.3.66.31 R1 配套源码包](https://github.com/EttijBaqaee/Pictelier-Windows/releases/download/v0.3.66.31-win.1/Pictelier-0.3.66.31-Windows-source.zip) · [Windows 发行记录](https://github.com/EttijBaqaee/Pictelier-Windows/releases)
+- 配套源码包从本 Windows 仓库的 `v0.3.66.31-win.1` 制作，包含网页、服务端、原生桌面、本地服务管理和更新器，不含 Docker 发布工作流。
 - 采用 [AGPL-3.0-only](LICENSE)。原始 MIT 许可、作者和字体归属见 [NOTICE](NOTICE)。如通过网络向用户提供修改版，请按许可向用户提供该版本的对应源码。
 - 视频封面使用独立的 [FFmpeg](https://ffmpeg.org/)（LGPLv3+）。程序包 `licenses/ffmpeg/` 提供许可、源码快照、构建脚本及依赖来源：[对应源码](https://github.com/FFmpeg/FFmpeg/tree/c9f829d6537c35a5754b54464cc884e3ad4b69ac) · [构建配方](https://github.com/FFmpeg-Builds/FFmpeg-Builds/tree/a6222845551dbde93de4ada2df6b9e3b0057830a)。其他组件按各自许可证分发。

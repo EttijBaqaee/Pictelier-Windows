@@ -23,7 +23,7 @@
     <PublishReadyToRun>false</PublishReadyToRun>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>0.3.66.30</Version>
+    <Version>0.3.66.31</Version>
     <!-- The embedded Windows release tag is authoritative. Keep apphost resources
          identical when building from a checkout or the matching source ZIP. -->
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>

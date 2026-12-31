@@ -30,6 +30,7 @@ internal sealed class ViewerPrivacy
 internal static class ViewerMedia
 {
     private static readonly SemaphoreSlim PreviewSlots = new(4);
+    private static bool needsWebpFallback;
 
     public static string TaskRoute(string taskId) => "/api/tasks/" + Uri.EscapeDataString(taskId);
 
@@ -139,16 +140,48 @@ internal static class ViewerMedia
         if (width > 0) await PreviewSlots.WaitAsync(ct);
         try
         {
-            var bytes = await app.Api.BytesAsync(route, ct);
+            if (width == 0 && !route.Split('?', '#')[0].EndsWith(".svg", StringComparison.OrdinalIgnoreCase))
+                return await app.Api.ReadMediaAsync(route, async input =>
+                {
+                    using var stream = input.AsRandomAccessStream();
+                    var bitmap = new BitmapImage();
+                    await bitmap.SetSourceAsync(stream).AsTask(ct);
+                    return bitmap;
+                }, ct);
+            bool webpThumb = width > 0 && route.Contains("/media/thumbs/", StringComparison.Ordinal) &&
+                route.Split('?', '#')[0].EndsWith(".webp", StringComparison.OrdinalIgnoreCase);
+            string AsPng() => route + (route.Contains('?') ? "&" : "?") + "desktopThumb=png";
+            bool convert = webpThumb && needsWebpFallback;
+            var bytes = await app.Api.BytesAsync(convert ? AsPng() : route, ct);
             ct.ThrowIfCancellationRequested();
             if (!route.Split('?', '#')[0].EndsWith(".svg", StringComparison.OrdinalIgnoreCase))
-                return await Ui.BitmapAsync(bytes, width);
+            {
+                try { return await Ui.BitmapAsync(bytes, width); }
+                catch (Exception ex) when (webpThumb && !convert && ex.HResult == unchecked((int)0x88982F8B))
+                {
+                    // WINCODEC_ERR_COMPONENTNOTFOUND. Remember codec availability, not media.
+                    needsWebpFallback = true;
+                    bytes = await app.Api.BytesAsync(AsPng(), ct);
+                    ct.ThrowIfCancellationRequested();
+                    return await Ui.BitmapAsync(bytes, width);
+                }
+            }
             using var stream = await AsStreamAsync(bytes);
             var svg = new SvgImageSource { RasterizePixelWidth = width > 0 ? width : 3072 };
             if (await svg.SetSourceAsync(stream) != SvgImageSourceLoadStatus.Success) throw new IOException("无法显示此 SVG 图像，请保存原图。");
             return svg;
         }
         finally { if (width > 0) PreviewSlots.Release(); }
+    }
+
+    public static async Task<ImageSource> LayerPreviewAsync(Studio app, ViewerAsset file, ViewerAsset layer, string mode, CancellationToken ct)
+    {
+        var photo = await app.Api.BytesAsync(Required(file), ct);
+        var overlay = await app.Api.BytesAsync(Required(layer), ct);
+        ct.ThrowIfCancellationRequested();
+        var combined = await ImageEditor.PreviewAsync(photo, overlay, mode);
+        ct.ThrowIfCancellationRequested();
+        return await Ui.BitmapAsync(combined);
     }
 
     public static async Task CopyAsync(Studio app, ViewerAsset asset, CancellationToken ct)

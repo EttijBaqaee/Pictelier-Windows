@@ -6,8 +6,8 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 [assembly: AssemblyTitle("Pictelier 绘坊")]
 [assembly: AssemblyProduct("Pictelier")]
-[assembly: AssemblyVersion("0.3.66.30")]
-[assembly: AssemblyFileVersion("0.3.66.30")]
+[assembly: AssemblyVersion("0.3.66.31")]
+[assembly: AssemblyFileVersion("0.3.66.31")]
 internal static class Entry {
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int MessageBox(IntPtr owner,string message,string title,uint style);
     [STAThread] static int Main(string[] args) {

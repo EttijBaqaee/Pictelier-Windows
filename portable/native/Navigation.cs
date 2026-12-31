@@ -82,16 +82,19 @@ internal sealed partial class Studio
     }
     private Grid HomeView(){
         if(work!=null)return work;
-        var surface=new Grid();
-        surface.RowDefinitions.Add(new(){Height=Star});surface.RowDefinitions.Add(new(){Height=Auto});
-        gallery=new Gallery(this);composer=new Composer(this);Grid.SetRow(composer,1);
-        var dock=composer;
+        var galleryView=gallery=new Gallery(this);
+        var dock=composer=new Composer(this){VerticalAlignment=VerticalAlignment.Bottom};
+        // Only the centered composer is above the gallery, not a full-width hit surface.
+        var surface=new Grid{Children={galleryView,dock}};
+        void FitDock()=>galleryView.SetDockClearance(dock.ActualHeight+dock.Margin.Bottom+10);
+        dock.SizeChanged+=(_,_)=>FitDock();
         surface.SizeChanged+=(_,e)=>{
             bool small=e.NewSize.Width<640;double inset=small?12:16;
-            dock.Margin=new(inset,10,inset,Math.Clamp(e.NewSize.Height*.027,8,small?16:24));
+            dock.Margin=new(inset,0,inset,Math.Clamp(e.NewSize.Height*.027,8,small?16:24));
             dock.MaxHeight=Math.Max(116,e.NewSize.Height*.54);
+            FitDock();
         };
-        surface.Children.Add(gallery);surface.Children.Add(composer);work=surface;return surface;
+        work=surface;return surface;
     }
     public void RefreshGallery(bool newTask=false){if(newTask)gallery?.Refresh();else gallery?.RefreshInPlace();}
     public void ShowDetail(string id){if(!connected||!IsAdmin)return;ShowSheet("detail",new DetailPage(this,id));}

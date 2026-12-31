@@ -96,11 +96,12 @@ internal sealed partial class Gallery
             App.Check(Route().Contains("showUsageCodeTasksForAdmin=1")==value,"code filter route");
         }
     }
-    internal void CheckCards(Border host,Composer dock,JsonObject source){
-        var original=tiles.Select(t=>t.Data).ToArray();var oldWidth=host.Width;var oldHeight=host.Height;
+    internal async Task CheckCardsAsync(Border host,Composer dock,JsonObject source){
+        var original=pageItems;var oldWidth=host.Width;var oldHeight=host.Height;
+        var oldPager=bottomPager.Visibility;
         poll.Stop();fetch?.Cancel();fetch=null;busy=true;
         try{
-            var rows=Enumerable.Range(0,6).Select(i=>{
+            var rows=Enumerable.Range(0,12).Select(i=>{
                 var item=source.DeepClone().AsObject();item["id"]="card-"+i;item["status"]="done";
                 item["prompt"]=string.Concat(Enumerable.Repeat("绘坊 123456789 long prompt · ",21));
                 item["params"]=new JsonObject{["size"]="1024x1024",["n"]=2};
@@ -113,18 +114,51 @@ internal sealed partial class Gallery
             rows[3]["settlement"]=new JsonObject{["saved"]=1,["requested"]=2};
             rows[4]["taskType"]="video";rows[4]["outputImages"]=new JsonArray();rows[4]["outputVideos"]=new JsonArray("test-video");
             rows[5]["outputImages"]=new JsonArray("qa-a","qa-b");
-            Apply(rows);host.Height=732;
+            rows[6]["providerProfileName"]="管理员";
+            rows[6]["actualParams"]=new JsonObject{["quality"]="high",["size"]="2496x3312",["output_format"]="png"};
+            Apply(rows);host.Height=732;bottomPager.Visibility=Visibility.Visible;
             App.Check(Ratio(1920,1080)=="16:9"&&CardStyle.Parameter(rows[0],"size").Changed&&ProgressText(rows[1])=="42%"&&clock.IsEnabled,"ratio / API mismatch / progress");
             App.Check(tiles[0].Privacy!=null&&tiles[0].Hit.ContextFlyout is MenuFlyout&&tiles[0].Tags.Content is StackPanel tagsRow&&tagsRow.Children[0] is Button,"privacy, context menu and code button");
-            foreach(int w in new[]{560,639,640,1023,1024,1207,1304,1920,1304}){
+            static bool HasBar(DependencyObject root){
+                if(root is Microsoft.UI.Xaml.Controls.Primitives.ScrollBar)return true;
+                for(int i=0;i<Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(root);i++)
+                    if(HasBar(Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(root,i)))return true;
+                return false;
+            }
+            double minGap=double.PositiveInfinity;int measured=0;
+            foreach(int w in new[]{560,639,640,925,1023,1024,1207,1304,1920,1304}){
                 host.Width=w;host.UpdateLayout();host.UpdateLayout();
                 int n=w>=1024?3:w>=640?2:1;var card=tiles[0];
                 string sample=$"wall {w}: {columns} columns, tile {card.Shell.ActualWidth}x{card.Shell.ActualHeight}, preview {card.Preview.ActualWidth}x{card.Preview.ActualHeight}, dock {dock.ActualWidth}x{dock.ActualHeight}";
                 App.Log(sample);
-                App.Check(columns==n&&wall.ColumnDefinitions.Count==n&&wall.RowDefinitions.Count==6/n&&wall.ColumnSpacing==16&&wall.RowSpacing==16,sample);
+                App.Check(columns==n&&wall.ColumnDefinitions.Count==n&&wall.RowDefinitions.Count==rows.Length/n&&wall.ColumnSpacing==16&&wall.RowSpacing==16,sample);
                 App.Check(Math.Abs(card.Shell.ActualHeight-162)<=1&&Math.Abs(card.Preview.ActualWidth-160)<=1&&Math.Abs(card.Preview.ActualHeight-160)<=1&&card.Title.MaxLines==3,sample);
-                App.Check(dock.ActualWidth>0&&dock.ActualWidth<=865&&dock.ActualHeight>90&&dock.ActualHeight<390&&scroll.ViewportHeight>180&&scroll.ScrollableWidth<=1,sample);
+                App.Check(dock.ActualWidth>0&&dock.ActualWidth<=865&&dock.ActualHeight>90&&dock.ActualHeight<390&&Math.Abs(scroll.ViewportHeight-host.ActualHeight)<2&&scroll.ScrollableWidth<=1,sample);
+                var point=dock.TransformToVisual(host).TransformPoint(default);
+                App.Check(Math.Abs(point.X*2+dock.ActualWidth-host.ActualWidth)<2&&Math.Abs(point.Y+dock.ActualHeight+dock.Margin.Bottom-host.ActualHeight)<2,"floating composer: "+sample);
+                App.Check(listBody.Margin.Bottom>=dock.ActualHeight+dock.Margin.Bottom+10,"tail clearance: "+sample);
+                var rail=card.Tags;var bar=(Grid)((Grid)rail.Parent).Children[1];
+                App.Check(bar.ActualHeight==6&&bar.TransformToVisual(rail).TransformPoint(default).Y>=rail.ActualHeight+2,"separate slim track: "+sample);
+                if(w==1024){
+                    App.Check(rail.ScrollableWidth>0&&bar.Children[0].Visibility==Visibility.Visible,"overflow indicator");
+                    rail.ScrollTo(rail.ScrollableWidth,0,new ScrollingScrollOptions(ScrollingAnimationMode.Disabled));
+                    using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                    while(rail.HorizontalOffset<=0){await Task.Delay(25,timeout.Token);host.UpdateLayout();}
+                    App.Check(rail.HorizontalOffset>0,"parameter rail remains scrollable");
+                }
                 foreach(var tile in tiles){
+                    var strip=(Grid)tile.Tags.Parent;
+                    var track=(Grid)strip.Children[1];var thumb=(Border)track.Children[0];
+                    App.Check(!HasBar(strip),"system scrollbar cannot overlap tags: "+sample);
+                    if(thumb.Visibility==Visibility.Visible){
+                        double Top(FrameworkElement e)=>e.TransformToVisual(strip).TransformPoint(default).Y;
+                        App.Check(thumb.ActualHeight>0&&thumb.ActualHeight<=4.5&&Top(thumb)+thumb.ActualHeight<Top(tile.Commands),"thumb outside commands: "+sample);
+                        foreach(var tag in ((StackPanel)tile.Tags.Content).Children.OfType<FrameworkElement>()){
+                            double gap=Top(thumb)-Top(tag)-tag.ActualHeight;
+                            App.Check(tag.ActualHeight>0&&gap>=3,$"thumb over label: gap={gap}, "+sample);
+                            minGap=Math.Min(minGap,gap);measured++;
+                        }
+                    }
                     var buttons=tile.Commands.Children.OfType<Button>().ToArray();
                     App.Check(buttons.Select(b=>b.Tag as string).SequenceEqual(new[]{"Star","Archive","Reuse","Edit","Delete"}),"card commands");
                     App.Check(buttons[3].IsEnabled==(tile.Data.Arr("outputImages").Count>0),"editing eligibility");
@@ -134,20 +168,60 @@ internal sealed partial class Gallery
                     }
                 }
             }
+            App.Check(measured>50,"insufficient tag samples");
+            App.Log($"PASS parameter strip: {measured} tag bounds, minimum clearance {minGap:F2} DIP, no built-in scrollbar");
+            host.Width=1024;host.Height=532;host.UpdateLayout();host.UpdateLayout();
+            var dockTop=dock.TransformToVisual(host).TransformPoint(default).Y;
+            UIElement[] Hits(double x){
+                var point=host.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(x,dockTop+38));
+                return Microsoft.UI.Xaml.Media.VisualTreeHelper.FindElementsInHostCoordinates(point,host).ToArray();
+            }
+            foreach(var x in new[]{52d,host.ActualWidth-52}){
+                var side=Hits(x);
+                App.Check(side.Contains(scroll)&&!side.Contains(dock)&&tiles.Any(t=>side.Contains(t.Shell)),"gallery hit beside composer x="+x+" y="+dockTop+": "+string.Join(',',side.Select(item=>item.GetType().Name)));
+            }
+            App.Check(Hits(host.ActualWidth/2).Contains(dock),"composer handles center");
+            App.Log("PASS native hit tests: gallery cards on both sides, composer in center");
+            host.Width=1304;host.Height=732;host.UpdateLayout();host.UpdateLayout();
             var first=tiles[0];ToggleCover(first.Id);App.Check(tiles[0].Blurred!=first.Blurred&&tiles[0].Thumbnail.Source==null,"privacy must replace clear thumbnail");ToggleCover(first.Id);
             host.UpdateLayout();var p=tiles[0].Shell.TransformToVisual(marquee).TransformPoint(default);
             var rect=new Windows.Foundation.Rect(p.X+4,p.Y+4,26,26);initial.Clear();SelectArea(rect);host.UpdateLayout();
             App.Check(selected.SetEquals(new[]{first.Id})&&batchBar.Visibility==Visibility.Visible&&batchBar.TransformToVisual(dock).TransformPoint(default).Y+batchBar.ActualHeight<=1,"selection above composer");
+            var height=dock.ActualHeight;var margin=listBody.Margin.Bottom;
+            dock.WithTallDraft(true);host.UpdateLayout();host.UpdateLayout();
+            App.Check(dock.ActualHeight>height+30&&listBody.Margin.Bottom>margin+30&&Math.Abs(scroll.ViewportHeight-host.ActualHeight)<2,"dynamic floating composer clearance");
+            double Y(FrameworkElement item)=>item.TransformToVisual(host).TransformPoint(default).Y;
+            App.Check(Y(batchBar)+batchBar.ActualHeight<=Y(dock)-7&&listBody.Margin.Bottom>=host.ActualHeight-Y(batchBar),"stacked batch bar");
+            scroll.ChangeView(null,scroll.ScrollableHeight,null,true);await Task.Delay(70);host.UpdateLayout();
+            App.Check(Y(bottomPager)+bottomPager.ActualHeight<=Y(batchBar)-5&&Y(tiles.Last().Shell)+CardHeight<=Y(bottomPager),$"pager above floating controls {Y(bottomPager)} + {bottomPager.ActualHeight} <= {Y(batchBar)}");
+            App.Log($"PASS native full-height wall {scroll.ViewportHeight}/{host.ActualHeight}, expanded dock {height}->{dock.ActualHeight}, tail {margin}->{listBody.Margin.Bottom}, pager bottom {Y(bottomPager)+bottomPager.ActualHeight}, batch top {Y(batchBar)}");
+            scroll.ChangeView(null,0,null,true);dock.WithTallDraft(false);await Task.Delay(70);host.UpdateLayout();
+            App.Check(Math.Abs(dock.ActualHeight-height)<2&&Math.Abs(listBody.Margin.Bottom-margin)<2,"restore collapsed clearance");
             initial.UnionWith(selected);SelectArea(rect);App.Check(selected.Count==0&&batchBar.Visibility==Visibility.Collapsed,"invert rectangle");
             App.Log("PASS WinUI horizontal cards, states, breakpoints, action bounds, privacy and selection");
         }finally{
-            initial.Clear();ClearSelection();host.Width=oldWidth;host.Height=oldHeight;Apply(original);host.UpdateLayout();busy=false;Request(false);
+            initial.Clear();ClearSelection();bottomPager.Visibility=oldPager;host.Width=oldWidth;host.Height=oldHeight;Apply(original);host.UpdateLayout();busy=false;Request(false);
         }
     }
 }
 
 internal sealed partial class Composer
 {
+    private string previousText="";
+    internal void WithTallDraft(bool expanded){
+        App.Check(Content is ScrollViewer {Content:Border {Background: Microsoft.UI.Xaml.Media.AcrylicBrush {TintOpacity:>=.89}}},"native acrylic");
+        changing=true;
+        try{
+            if(expanded){
+                previousText=prompt.Text;prompt.Text=string.Concat(Enumerable.Repeat("synthetic prompt\n",11));
+                App.Check(thumbs.Children.Count==0,"new synthetic draft");
+                thumbs.Children.Add(new Border{Width=64,Height=56});strip.Visibility=Visibility.Visible;
+            }else{
+                prompt.Text=previousText;thumbs.Children.Clear();strip.Visibility=Visibility.Collapsed;
+            }
+        }finally{changing=false;}
+    }
+
     internal async Task CheckEditAsync(JsonObject task){
         var asset=ViewerMedia.Assets(task).Single(x=>x.Output);var copy=task.DeepClone().AsObject();
         copy["outputImages"]=new JsonArray(asset.Id,"second");copy["mediaUrlsById"]=new JsonObject{[asset.Id]=asset.Route,["second"]=asset.Route};
@@ -227,6 +301,19 @@ internal sealed partial class SyncPage
             ["sync"]=new JsonObject{["peer"]=digest,["slot"]=1,["trigger"]="manual",["files"]=6,["bytes"]=28000000L,["plan"]=new JsonObject{["neededBytes"]=31700000000L}}};
         PaintActivity();App.Check(activityTitle.Text.Contains("<1%")&&!activityTitle.Text.Contains(SlotLabel(1,true))&&syncNumber.Text.Contains(SlotLabel(1,true))&&!syncNumber.Text.Contains(digest),"sender direction, tiny progress and masked remote slot");
         maintenance=new JsonObject();PaintActivity();
+        JsonObject Mail(bool read)=>new(){["id"]=Guid.NewGuid().ToString(),["slot"]=1,["read"]=read,["reason"]="channel-source",["createdAt"]=12345L};
+        StackPanel MailCard(int i)=>(StackPanel)((Border)inbox.Children[i]).Child;
+        Button[] Actions()=>((ViewerWrap)MailCard(0).Children[1]).Children.OfType<Button>().ToArray();
+        SetInbox(new JsonArray(Mail(true), Mail(false)));
+        App.Check(Actions() is [{IsEnabled:true},{IsEnabled:true}],"mixed inbox actions");
+        foreach (int i in new[]{1,2}) {
+            var row=(Grid)MailCard(i).Children[0];
+            App.Check(row.Children[1] is Button {Content:FontIcon { Glyph:"\uE74D" }},"message trash icon");
+        }
+        SetInbox(new JsonArray(Mail(false)));App.Check(Actions() is [{IsEnabled:true},{IsEnabled:false}],"unread only");
+        SetInbox(new JsonArray(Mail(true)));App.Check(Actions() is [{IsEnabled:false},{IsEnabled:true}],"read only");
+        SetInbox(new JsonArray());App.Check(Actions() is [{IsEnabled:false},{IsEnabled:false}],"empty inbox");
+        App.Log("PASS native per-message trash and both bulk inbox actions for mixed/read/unread/empty states");
         App.Log("PASS native UTC and overnight hours, draft, stale, disable, direction, peer privacy and small progress");
         App.Log("PASS native pairing, manual, independent plan editing and cooldown controls");
     }
@@ -244,6 +331,25 @@ internal sealed partial class BackupPage
     }
 }
 
+internal sealed partial class Viewer
+{
+    internal async Task WaitForMediaLayoutAsync(CancellationToken ct){
+        if(life!=null)return;
+        var loaded=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Ready(object sender,RoutedEventArgs e)=>loaded.TrySetResult();
+        Loaded+=Ready;
+        try{await loaded.Task.WaitAsync(ct);}finally{Loaded-=Ready;}
+        App.Check(life!=null,"viewer loaded before measuring controls");
+    }
+    internal void CheckFilm(int count,int selected){
+        App.Check(files.Count==count&&files.All(f=>f.Output)&&index==selected,"outputs only");
+        App.Check(count==1?carousel.Visibility==Visibility.Collapsed&&film.Children.Count==0:
+            carousel.Parent==surface&&carousel.Visibility==Visibility.Visible&&film.Children.Count==count&&position.Text==$"{selected+1} / {count}","result carousel visibility and position");
+        App.Check(film.Children.OfType<Button>().All(b=>b.Width==36&&b.Height==36),"square output thumbnails");
+        App.Check((previous.Visibility==Visibility.Visible)==(selected>0)&&(next.Visibility==Visibility.Visible)==(selected<count-1),$"direction arrows {selected}/{count}: {previous.Visibility}, {next.Visibility}");
+    }
+}
+
 internal sealed partial class DetailPage
 {
     internal async Task TestDetailAsync(Border card){
@@ -253,9 +359,13 @@ internal sealed partial class DetailPage
         var asset=ViewerMedia.Assets(copy).First();
         copy["prompt"]=string.Concat(Enumerable.Repeat("A long synthetic prompt. 合成的长提示词，用于检查图片和底部操作不会被挤出窗口。\n",140));
         copy["updatedAt"]=123;
-        copy["inputImageIds"]=new JsonArray("qa-second");
-        copy["mediaUrlsById"]=new JsonObject{[asset.Id]=asset.Route,["qa-second"]=asset.Route};
+        copy["inputImageIds"]=new JsonArray("qa-ref-1","qa-ref-2");
+        copy["mediaUrlsById"]=new JsonObject{[asset.Id]=asset.Route,["qa-second"]=asset.Route,["qa-ref-1"]=asset.Route,["qa-ref-2"]=asset.Route};
+        copy["params"]=new JsonObject{["size"]="auto",["quality"]="high",["moderation"]="auto",["output_format"]="png",["n"]=2};
+        copy["actualParamsByImage"]=new JsonObject{[asset.Id]=new JsonObject{["size"]="2480x3312"},["qa-second"]=new JsonObject{["size"]="1536x1024"}};
+        copy["imageBytesById"]=new JsonObject{[asset.Id]=1024,["qa-second"]=2048};
         Render(copy,new JsonArray());
+        card.UpdateLayout();await ((Viewer)preview.Child).WaitForMediaLayoutAsync(timeout.Token);
         var width=card.Width;var height=card.Height;
         try {
             foreach(int w in new[]{1304,560,1920,1304}) {
@@ -266,12 +376,45 @@ internal sealed partial class DetailPage
                 App.Log(sample);
                 App.Check(wide==(w!=560)&&preview.ActualHeight>180&&inspector.ScrollableHeight>200&&inspector.ViewportHeight>70,sample);
                 App.Check(actions.Children.Count==6&&actions.ColumnDefinitions.Count==2&&actions.RowDefinitions.Count==3&&(!wide||Math.Abs(preview.ActualWidth-side.ActualWidth)<2),"detail split and command grid: "+sample);
+                ((Viewer)preview.Child).CheckFilm(1,0);
+                App.Check(!Step(1)&&selectedId==asset.Id,"references cannot replace outputs");
+                App.Check(data.Children[1]==referenceSection&&referenceSection.Visibility==Visibility.Visible&&referenceSection.Children[1] is ViewerWrap refs&&refs.Children.Count==2&&refs.Children.OfType<Button>().All(b=>b.ActualWidth==64&&b.ActualHeight==64),"two separate reference images");
+                var cells=parameterGrid.Children.OfType<Border>().ToArray();
+                App.Check(cells.Take(5).Select(c=>(string)c.Tag).SequenceEqual(new[]{"size","quality","output_format","moderation","n"})&&cells.All(c=>Math.Abs(c.ActualWidth*2+8-parameterGrid.ActualWidth)<3&&c.ActualHeight>=44),"two-column parameter cards: "+sample);
                 App.Check(Y(actions)+34<=card.ActualHeight&&actions.ActualWidth>100&&inspector.ExtentWidth<=inspector.ViewportWidth+1,"actions in bounds: "+sample);
                 double y=Y(preview),a=Y(actions);
                 inspector.ChangeView(null,140,null,true);card.UpdateLayout();
                 App.Check(Math.Abs(y-Y(preview))<1&&Math.Abs(a-Y(actions))<1,"inspector must not move media or actions");
             }
-            App.Check(Step(1)&&selectedId=="qa-second"&&Step(-1)&&selectedId==asset.Id,"media arrows");
+            copy=copy.DeepClone().AsObject();copy["outputImages"]=new JsonArray(asset.Id,"qa-second");copy["updatedAt"]=124;
+            Render(copy,new JsonArray());card.UpdateLayout();await ((Viewer)preview.Child).WaitForMediaLayoutAsync(timeout.Token);card.UpdateLayout();
+            string ActualSize(){
+                var cell=(StackPanel)((Border)parameterGrid.Children[0]).Child;
+                var values=(ViewerWrap)cell.Children[1];
+                return ((TextBlock)values.Children.OfType<Border>().Single().Child).Text;
+            }
+            var view=(Viewer)preview.Child;view.CheckFilm(2,0);
+            App.Check(ActualSize()=="2480x3312"&&Step(1)&&selectedId=="qa-second"&&ActualSize()=="1536x1024","per-image API parameters");
+            view.CheckFilm(2,1);
+            App.Check(!Step(1)&&Step(-1)&&selectedId==asset.Id&&ActualSize()=="2480x3312","result-only media arrows");
+            var privacy=ViewerPrivacy.For(app);privacy.Toggle(id);view.RefreshPrivacy();
+            App.Check(referencesHidden&&((ViewerWrap)referenceSection.Children[1]).Children.OfType<Button>().All(b=>((Grid)b.Content).Children.OfType<Image>().All(img=>img.Source==null)),"hidden reference thumbnails");
+            privacy.Toggle(id);view.RefreshPrivacy();
+            App.Check(!referencesHidden,"restore references");
+            var video=new JsonObject{["taskType"]="video"};ShowParameters(video);
+            App.Check(parameterGrid.Children.OfType<Border>().Select(b=>b.Tag as string).SequenceEqual(new[]{"type","aspect_ratio","resolution","duration"}),"video parameters");
+            ShowParameters(copy);
+            App.Log("PASS native reference grid, result-only carousel, per-image parameters, video fields and hidden previews");
+            var failed=copy.DeepClone().AsObject();failed["outputImages"]=new JsonArray();failed["status"]="error";
+            failed["serverStatus"]="failed";failed["error"]="生成失败，请联系管理员";
+            Render(failed,new JsonArray());card.UpdateLayout();
+            var repaired=failed.DeepClone().AsObject();repaired["error"]="HTTP 429 · rate_limit_exceeded";
+            Render(repaired,new JsonArray());card.UpdateLayout();
+            var notice=(StackPanel)((Border)notices.Children.Last()).Child;
+            App.Check(notices.Visibility==Visibility.Visible&&notice.Children[0] is TextBlock diagnostic&&diagnostic.Text==repaired.Str("error")&&
+                diagnostic.IsTextSelectionEnabled&&referenceSection.Children[1] is ViewerWrap inputs&&inputs.Children.Count==2&&preview.Child is not Viewer,
+                "failure code backfilled with unchanged timestamp and references only");
+            App.Log("PASS native failed sync detail: updated code without timestamp change, no output, two references");
             App.Log("PASS centered viewport detail zh");
         } finally {card.Width=width;card.Height=height;card.UpdateLayout();}
     }
@@ -442,7 +585,7 @@ internal sealed partial class Studio
         App.Check((await EditorPixels.DecodeAsync(bytes)).Width==120,"result PNG");
         var path=Path.Combine(Service.Home,"download.png");await Api.DownloadAsync(result.Route,path);App.Check(File.ReadAllBytes(path).SequenceEqual(bytes),"download");
         var updated=await Api.PatchAsync(ViewerMedia.TaskRoute(id),new{isFavorite=true});App.Check(updated.Obj("task").Flag("isFavorite"),"favorite");
-        gallery!.CheckCards(body,composer,task);
+        await gallery!.CheckCardsAsync(body,composer,task);
         var original=body.Child;var before=gallery.TestViewport.VerticalOffset;
         ShowDetail(id);App.Check(ActiveHost.Child is DetailPage&&stack.Count==1&&body.Child==original&&!workspaceLayer.IsEnabled,"detail over workspace");
         var detail=(DetailPage)ActiveHost.Child;
@@ -547,6 +690,7 @@ internal sealed partial class Studio
         using var mock=new TcpListener(IPAddress.Loopback,0);mock.Start();
         App.Check(((IPEndPoint)mock.LocalEndpoint).Port!=8787,"isolated mock port");
         await ExerciseTaskAsync(png,mock);
+        await GalleryBenchAsync();
         ExerciseUpdatePolicy();
         await FormAsync(port,pass,true);App.Check(IsAdmin&&Auth.Str("cacheIdentity")==initial,"session after switch");
         await Api.PutAsync("/api/admin/distribution",new{enabled=true});var created=await Api.PostAsync("/api/admin/usage-codes",new{name="test"});
